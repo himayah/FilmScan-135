@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+
+# 仮想環境
+.venv/
+venv/
+
+# アプリ生成物（元画像と同じ場所に作られるprocessedフォルダや設定ファイルはリポジトリ管理対象外）
+processed/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# エディタ
+.vscode/
+.idea/
