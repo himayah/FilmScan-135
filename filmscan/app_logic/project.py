@@ -22,6 +22,7 @@ from filmscan.core.models import (
     MirrorMode,
     NegaPosiType,
     OutputFormat,
+    Point,
     PreviewStage,
     ProcessingSettings,
     QuadCorners,
@@ -45,6 +46,22 @@ _OUTPUT_FORMAT_EXTENSION = {
     OutputFormat.PNG: ".png",
     OutputFormat.TIFF: ".tiff",
 }
+
+# フィルム領域検出が完全に失敗した場合（detect_film_area()がfilm_area=Noneを返す場合）の
+# 暫定四隅として使う、画像中央に対する比率。基本設計書「自動判別に失敗しても手動操作のみで
+# 処理を完了できる」という原則に対応する。
+_CENTRAL_FALLBACK_RATIO = 0.8
+
+
+def _central_fallback_quad(height: int, width: int) -> QuadCorners:
+    margin_x = width * (1 - _CENTRAL_FALLBACK_RATIO) / 2
+    margin_y = height * (1 - _CENTRAL_FALLBACK_RATIO) / 2
+    return QuadCorners(
+        top_left=Point(margin_x, margin_y),
+        top_right=Point(width - margin_x, margin_y),
+        bottom_right=Point(width - margin_x, height - margin_y),
+        bottom_left=Point(margin_x, height - margin_y),
+    )
 
 
 class ProjectController:
@@ -120,6 +137,16 @@ class ImageSession:
         frame_result = classify_frame_type(detection)
         film_type_result = classify_film_type(pixels, detection)
 
+        film_area_corners = detection.film_area
+        image_area_corners = detection.image_area
+        if film_area_corners is None and image_area_corners is None:
+            # ストリップ左右端自体が検出できなかった場合（5.2節）。画像中央80%を暫定の
+            # 四隅として設定し、四隅ハンドルをドラッグする手動操作で処理を完了できるように
+            # する（基本設計書「自動判別に失敗しても手動操作のみで処理を完了できる」）。
+            fallback = _central_fallback_quad(*pixels.shape[:2])
+            film_area_corners = fallback
+            image_area_corners = fallback
+
         color_type = film_type_result.color_type
         if color_type == ColorType.UNKNOWN:
             color_type = ColorType.COLOR  # 9.3節：不明時はカラーを仮定する
@@ -147,8 +174,8 @@ class ImageSession:
                 mtime=self.loaded_image.file_mtime,
             ),
             frame_type=frame_result.frame_type,
-            film_area_corners=detection.film_area,
-            image_area_corners=detection.image_area,
+            film_area_corners=film_area_corners,
+            image_area_corners=image_area_corners,
             crop_target=crop_target,
             color_type=color_type,
             negapos_type=negapos_type,

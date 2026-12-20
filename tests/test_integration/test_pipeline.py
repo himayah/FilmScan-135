@@ -155,7 +155,9 @@ def test_v1_manual_correction_of_auto_detection(tmp_path, platform_service):
 
 
 def test_v2_manual_save_despite_detection_failure(tmp_path, platform_service):
-    """検証項目2：検出に失敗しても手動操作で保存できること。"""
+    """検証項目2：検出に失敗しても手動操作で保存できること。
+    検出が完全に失敗した場合、画像中央80%の暫定四隅が自動設定されるため、
+    そのままでも保存でき、さらにドラッグ操作に相当する手動編集でも上書きできる。"""
     blank_path = tmp_path / "blank.jpg"
     from PIL import Image
 
@@ -164,11 +166,15 @@ def test_v2_manual_save_despite_detection_failure(tmp_path, platform_service):
     controller = ProjectController(platform_service)
     session = controller.open_session(blank_path)
 
-    assert session.settings.film_area_corners is None
-    assert session.settings.image_area_corners is None
+    assert session.settings.film_area_corners is not None
+    assert session.settings.image_area_corners is not None
+    # 400x600（height x width）の画像中央80%：margin_x=60, margin_y=40
+    fallback = session.settings.film_area_corners
+    assert fallback.top_left.to_tuple() == pytest.approx((60.0, 40.0))
+    assert fallback.bottom_right.to_tuple() == pytest.approx((540.0, 360.0))
 
-    with pytest.raises(InvalidCornersError):
-        session.save()
+    saved_path = session.save()
+    assert saved_path.exists()
 
     manual_corners = QuadCorners.from_points([(50, 50), (550, 50), (550, 350), (50, 350)])
     session.apply_manual_edit(
@@ -177,8 +183,27 @@ def test_v2_manual_save_despite_detection_failure(tmp_path, platform_service):
         )
     )
 
-    saved_path = session.save()
-    assert saved_path.exists()
+    resaved_path = session.save()
+    assert resaved_path.exists()
+
+
+def test_save_without_any_corners_raises(tmp_path, platform_service):
+    """自動検出・手動編集のいずれによっても四隅が一切設定されていない場合
+    （例：外部編集された処理設定JSONの読み込み直後等）は、InvalidCornersErrorを
+    送出し、既存ファイルを保護したまま保存を拒否する。"""
+    blank_path = tmp_path / "blank2.jpg"
+    from PIL import Image
+
+    Image.fromarray(np.full((400, 600, 3), 128, dtype=np.uint8)).save(blank_path)
+
+    controller = ProjectController(platform_service)
+    session = controller.open_session(blank_path)
+    session.apply_manual_edit(
+        lambda s: s.with_changes(film_area_corners=None, image_area_corners=None)
+    )
+
+    with pytest.raises(InvalidCornersError):
+        session.save()
 
 
 @pytest.mark.parametrize(
