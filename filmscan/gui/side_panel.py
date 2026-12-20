@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
+    QGroupBox,
     QHBoxLayout,
     QPushButton,
     QRadioButton,
@@ -140,38 +141,60 @@ class SidePanel(QWidget):
         self.output_quality_slider.setRange(1, 100)
 
         self.save_button = QPushButton(self.tr("保存"))
+        self.save_button.setMinimumHeight(36)
 
         self._build_layout()
         self._connect_signals()
 
     def _build_layout(self) -> None:
-        form = QFormLayout()
-        form.addRow(self.tr("判型"), self.frame_type_combo)
-        form.addRow(self.tr("カラー/モノクロ"), self.color_type_combo)
-        form.addRow(self.tr("ネガ/ポジ"), self.negapos_combo)
+        """操作の自然な流れ（①自動判定結果の確認→②切り出し範囲の調整→③向き補正→
+        ④出力設定→⑤保存）に沿って、設定項目を`QGroupBox`単位で上から順に並べる
+        （基本設計書9.1節「直感的な操作フロー」、7.1節）。【実装時の見直し】当初は
+        全項目を1つの`QFormLayout`へ機能追加のたびに継ぎ足していたため、関連する
+        項目がどれなのか一見して分かりにくく、操作順序とも対応していなかった。"""
+        info_group = QGroupBox(self.tr("①フィルム情報（自動判定結果の確認）"))
+        info_form = QFormLayout()
+        info_form.addRow(self.tr("判型"), self.frame_type_combo)
+        info_form.addRow(self.tr("カラー/モノクロ"), self.color_type_combo)
+        info_form.addRow(self.tr("ネガ/ポジ"), self.negapos_combo)
+        info_form.addRow(self.tr("反転方法"), self.invert_mode_combo)
+        info_group.setLayout(info_form)
 
-        crop_layout = QHBoxLayout()
-        crop_layout.addWidget(self.crop_film_radio)
-        crop_layout.addWidget(self.crop_image_radio)
-        form.addRow(self.tr("切り出し範囲"), crop_layout)
-        form.addRow(self.tr(""), self.crop_orientation_swap_button)
+        crop_group = QGroupBox(self.tr("②切り出し範囲"))
+        crop_layout = QVBoxLayout()
+        crop_target_row = QHBoxLayout()
+        crop_target_row.addWidget(self.crop_film_radio)
+        crop_target_row.addWidget(self.crop_image_radio)
+        crop_layout.addLayout(crop_target_row)
+        crop_layout.addWidget(self.crop_orientation_swap_button)
+        visibility_row = QHBoxLayout()
+        visibility_row.addWidget(self.film_area_visibility_checkbox)
+        visibility_row.addWidget(self.image_area_visibility_checkbox)
+        crop_layout.addLayout(visibility_row)
+        crop_group.setLayout(crop_layout)
 
-        visibility_layout = QHBoxLayout()
-        visibility_layout.addWidget(self.film_area_visibility_checkbox)
-        visibility_layout.addWidget(self.image_area_visibility_checkbox)
-        form.addRow(self.tr("枠の表示"), visibility_layout)
+        orientation_group = QGroupBox(self.tr("③向き補正"))
+        orientation_form = QFormLayout()
+        orientation_form.addRow(self.tr("ミラー反転"), self.mirror_mode_combo)
+        orientation_form.addRow(self.tr("回転角度"), self.rotation_spin)
+        orientation_group.setLayout(orientation_form)
 
-        form.addRow(self.tr("反転方法"), self.invert_mode_combo)
-        form.addRow(self.tr("ミラー反転"), self.mirror_mode_combo)
-        form.addRow(self.tr("回転角度"), self.rotation_spin)
-        form.addRow(self.tr("出力長辺画素数"), self.output_long_edge_spin)
-        form.addRow(self.tr("出力形式"), self.output_format_combo)
-        form.addRow(self.tr("JPEG品質"), self.output_quality_slider)
+        output_group = QGroupBox(self.tr("④出力設定"))
+        output_form = QFormLayout()
+        output_form.addRow(self.tr("出力長辺画素数"), self.output_long_edge_spin)
+        output_form.addRow(self.tr("出力形式"), self.output_format_combo)
+        output_form.addRow(self.tr("JPEG品質"), self.output_quality_slider)
+        output_group.setLayout(output_form)
 
         layout = QVBoxLayout(self)
-        layout.addLayout(form)
-        layout.addWidget(self.save_button)
+        layout.addWidget(info_group)
+        layout.addWidget(crop_group)
+        layout.addWidget(orientation_group)
+        layout.addWidget(output_group)
         layout.addStretch(1)
+        # ⑤保存：常にパネル最下部に固定し、ウィンドウの高さによらず迷わずアクセスできる
+        # ようにする。
+        layout.addWidget(self.save_button)
 
     def _connect_signals(self) -> None:
         self.frame_type_combo.currentIndexChanged.connect(

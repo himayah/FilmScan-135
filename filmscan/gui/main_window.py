@@ -8,7 +8,16 @@ from typing import Optional
 
 from PySide6.QtCore import QPointF, QThreadPool
 from PySide6.QtGui import QAction, QIcon, QKeySequence
-from PySide6.QtWidgets import QMainWindow, QMessageBox, QPushButton, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QHBoxLayout,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QSplitter,
+    QVBoxLayout,
+    QWidget,
+)
 from PySide6.QtCore import Qt
 
 from filmscan.app_logic.app_settings_repository import AppSettingsRepository
@@ -112,11 +121,22 @@ class MainWindow(QMainWindow):
         edit_menu.addAction(self._redo_action)
 
     def _build_center_pane(self) -> QWidget:
+        """表示中のプレビュー段階（どの処理結果を見ているか）を切り替えるボタン列と、
+        画面表示のみを回転させるボタンを、1本の横並びツールバーにまとめてキャンバスの
+        直上に配置する。【実装時の見直し】機能追加のたびにボタンを縦積みで継ぎ足していた
+        ため、画像が表示されるまでに縦方向の無駄な領域ができていた。段階選択ボタンは
+        `QButtonGroup`で排他的にチェック可能にし、現在どの段階を表示中かが一目で
+        わかるようにする（基本設計書9.1節「直感的な操作フロー」）。"""
         container = QWidget()
         layout = QVBoxLayout(container)
 
-        stage_bar = QWidget()
-        stage_layout = QVBoxLayout(stage_bar)
+        toolbar = QWidget()
+        toolbar_layout = QHBoxLayout(toolbar)
+        toolbar_layout.setContentsMargins(0, 0, 0, 0)
+
+        self._stage_buttons: dict[PreviewStage, QPushButton] = {}
+        self._stage_button_group = QButtonGroup(self)
+        self._stage_button_group.setExclusive(True)
         for stage, label in (
             (PreviewStage.ORIGINAL, self.tr("元画像")),
             (PreviewStage.WITH_DETECTION_OVERLAY, self.tr("検出枠付き")),
@@ -124,8 +144,14 @@ class MainWindow(QMainWindow):
             (PreviewStage.NEGAPOS_CONVERTED, self.tr("反転処理後")),
         ):
             button = QPushButton(label)
+            button.setCheckable(True)
+            button.setChecked(stage == self._preview_stage)
             button.clicked.connect(lambda _, s=stage: self._set_preview_stage(s))
-            stage_layout.addWidget(button)
+            self._stage_button_group.addButton(button)
+            toolbar_layout.addWidget(button)
+            self._stage_buttons[stage] = button
+
+        toolbar_layout.addStretch(1)
 
         rotate_view_button = QPushButton(self.tr("表示を90度回転"))
         rotate_view_button.setToolTip(
@@ -135,9 +161,9 @@ class MainWindow(QMainWindow):
             )
         )
         rotate_view_button.clicked.connect(self.image_canvas.rotate_view_90)
-        stage_layout.addWidget(rotate_view_button)
+        toolbar_layout.addWidget(rotate_view_button)
 
-        layout.addWidget(stage_bar)
+        layout.addWidget(toolbar)
         layout.addWidget(self.image_canvas, stretch=1)
         return container
 
@@ -281,6 +307,9 @@ class MainWindow(QMainWindow):
 
     def _set_preview_stage(self, stage: PreviewStage) -> None:
         self._preview_stage = stage
+        button = self._stage_buttons.get(stage)
+        if button is not None and not button.isChecked():
+            button.setChecked(True)
         self._refresh_preview()
 
     def _refresh_preview(self) -> None:
