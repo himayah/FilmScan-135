@@ -56,6 +56,22 @@ def _set_combo_value(combo: QComboBox, value) -> None:
         combo.blockSignals(False)
 
 
+def _combo_enum_value(combo: QComboBox, enum_cls):
+    """combo.currentData()から列挙型の値を取り出す。
+
+    【実装時に判明した不具合】FrameType等は`class X(str, Enum)`として定義されている
+    （4.1節）ため、`QComboBox.addItem(label, value)`でitem dataとして格納した列挙型は、
+    PySide6のQVariant変換により`currentData()`取得時に素の`str`へ変換されてしまい、
+    列挙型としての属性（`.value`等）を失う。これに気づかず素の文字列をシグナルで流すと、
+    `ProcessingSettings`の該当フィールドが文字列のまま保持され、保存時の
+    `settings_repository._settings_to_dict()`（6.1節）で`.value`アクセスが
+    `AttributeError: 'str' object has no attribute 'value'`を起こす
+    （画像ファイル自体の保存は先に完了済みのため、ユーザーからは「保存はできるが
+    毎回エラーが出る」という形で観測される）。`enum_cls(...)`で明示的に列挙型へ
+    復元することで、以降は常に正しい型がシグナル経由で流れるようにする。"""
+    return enum_cls(combo.currentData())
+
+
 class SidePanel(QWidget):
     frameTypeChanged = Signal(FrameType)
     colorTypeChanged = Signal(ColorType)
@@ -148,13 +164,19 @@ class SidePanel(QWidget):
 
     def _connect_signals(self) -> None:
         self.frame_type_combo.currentIndexChanged.connect(
-            lambda _: self.frameTypeChanged.emit(self.frame_type_combo.currentData())
+            lambda _: self.frameTypeChanged.emit(
+                _combo_enum_value(self.frame_type_combo, FrameType)
+            )
         )
         self.color_type_combo.currentIndexChanged.connect(
-            lambda _: self.colorTypeChanged.emit(self.color_type_combo.currentData())
+            lambda _: self.colorTypeChanged.emit(
+                _combo_enum_value(self.color_type_combo, ColorType)
+            )
         )
         self.negapos_combo.currentIndexChanged.connect(
-            lambda _: self.negaposiTypeChanged.emit(self.negapos_combo.currentData())
+            lambda _: self.negaposiTypeChanged.emit(
+                _combo_enum_value(self.negapos_combo, NegaPosiType)
+            )
         )
         self.crop_film_radio.toggled.connect(
             lambda checked: checked and self.cropTargetChanged.emit(CropTarget.FILM_AREA)
@@ -163,15 +185,21 @@ class SidePanel(QWidget):
             lambda checked: checked and self.cropTargetChanged.emit(CropTarget.IMAGE_AREA)
         )
         self.invert_mode_combo.currentIndexChanged.connect(
-            lambda _: self.invertModeChanged.emit(self.invert_mode_combo.currentData())
+            lambda _: self.invertModeChanged.emit(
+                _combo_enum_value(self.invert_mode_combo, InvertMode)
+            )
         )
         self.mirror_mode_combo.currentIndexChanged.connect(
-            lambda _: self.mirrorModeChanged.emit(self.mirror_mode_combo.currentData())
+            lambda _: self.mirrorModeChanged.emit(
+                _combo_enum_value(self.mirror_mode_combo, MirrorMode)
+            )
         )
         self.rotation_spin.valueChanged.connect(self.rotationChanged.emit)
         self.output_long_edge_spin.valueChanged.connect(self.outputLongEdgeChanged.emit)
         self.output_format_combo.currentIndexChanged.connect(
-            lambda _: self.outputFormatChanged.emit(self.output_format_combo.currentData())
+            lambda _: self.outputFormatChanged.emit(
+                _combo_enum_value(self.output_format_combo, OutputFormat)
+            )
         )
         self.output_quality_slider.valueChanged.connect(self.outputQualityChanged.emit)
         self.save_button.clicked.connect(self.saveRequested.emit)
