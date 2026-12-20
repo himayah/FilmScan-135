@@ -181,6 +181,7 @@ class MainWindow(QMainWindow):
         self.side_panel.saveRequested.connect(self._on_save_requested)
         self.side_panel.filmAreaVisibilityToggled.connect(self._on_film_area_visibility_toggled)
         self.side_panel.imageAreaVisibilityToggled.connect(self._on_image_area_visibility_toggled)
+        self.side_panel.cropOrientationSwapRequested.connect(self._on_crop_orientation_swap_requested)
 
         self.image_canvas.cornerMoved.connect(self._on_corner_moved)
 
@@ -399,6 +400,27 @@ class MainWindow(QMainWindow):
             if is_film_area:
                 return s.with_changes(film_area_corners=new_quad)
             return s.with_changes(image_area_corners=new_quad)
+
+        self._apply_edit(mutate)
+
+    def _on_crop_orientation_swap_requested(self) -> None:
+        """フィルム領域検出（5.2節）が長辺・短辺の向きを取り違えて自動判別した場合に、
+        台形補正（5.5節）後の出力がパーフォレーション側に短辺が来る等、判型と矛盾した
+        形状になってしまう問題へのユーザー操作による対処。film_area_corners・
+        image_area_cornersの両方を同時に`QuadCorners.rotated_90()`で回転させることで、
+        どちらの`crop_target`（7.4節）を選んでも向きの整合性が保たれるようにする。"""
+        if self._current_session is None:
+            return
+
+        def mutate(s: ProcessingSettings) -> ProcessingSettings:
+            return s.with_changes(
+                film_area_corners=(
+                    s.film_area_corners.rotated_90() if s.film_area_corners is not None else None
+                ),
+                image_area_corners=(
+                    s.image_area_corners.rotated_90() if s.image_area_corners is not None else None
+                ),
+            )
 
         self._apply_edit(mutate)
 

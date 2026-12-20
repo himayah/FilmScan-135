@@ -111,6 +111,25 @@ class QuadCorners:
         tl, tr, br, bl = (Point(x, y) for x, y in points)
         return QuadCorners(tl, tr, br, bl)
 
+    def rotated_90(self) -> "QuadCorners":
+        """頂点の実座標は一切変更せず、どの頂点を`top_left`等として扱うかという
+        ラベル付けだけを1つ分（90度相当）ずらした新しいQuadCornersを返す。
+
+        `geometry.build_transform_matrix()`（5.5節）は常に`top_left`→`top_right`の辺を
+        出力の幅（長辺）、`top_left`→`bottom_left`の辺を出力の高さ（短辺）に対応させる。
+        フィルム領域検出（5.2節）が検出したコマの実際の長辺・短辺の向きと、この
+        ラベル付けが一致していない場合（撮影スタイルによっては起こりうる）、
+        台形補正後の出力が本来の判型の縦横比と逆になり、パーフォレーションが短辺側に
+        来るなど不自然な形状になる。このメソッドはラベルを1つ分ずらすことで
+        `top_left`→`top_right`辺と`top_left`→`bottom_left`辺を入れ替え、この不一致を
+        ユーザー操作（7.4節の「縦横を入れ替え」ボタン）で解消できるようにする。"""
+        return QuadCorners(
+            top_left=self.bottom_left,
+            top_right=self.top_left,
+            bottom_right=self.top_right,
+            bottom_left=self.bottom_right,
+        )
+
 
 @dataclass(frozen=True)
 class ColorCorrectionParams:

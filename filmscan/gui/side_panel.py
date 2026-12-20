@@ -86,6 +86,7 @@ class SidePanel(QWidget):
     saveRequested = Signal()
     filmAreaVisibilityToggled = Signal(bool)
     imageAreaVisibilityToggled = Signal(bool)
+    cropOrientationSwapRequested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -104,6 +105,15 @@ class SidePanel(QWidget):
         self._crop_group = QButtonGroup(self)
         self._crop_group.addButton(self.crop_film_radio)
         self._crop_group.addButton(self.crop_image_radio)
+
+        self.crop_orientation_swap_button = QPushButton(self.tr("縦横を入れ替え"))
+        self.crop_orientation_swap_button.setToolTip(
+            self.tr(
+                "切り出し範囲（フィルム領域・画像領域）の長辺と短辺の対応を入れ替えます。"
+                "判型は正しいのに台形補正後にパーフォレーションが短辺側に来てしまう等、"
+                "向きが誤って自動判別された場合に使用してください。"
+            )
+        )
 
         self.film_area_visibility_checkbox = QCheckBox(self.tr("フィルム領域の枠を表示"))
         self.film_area_visibility_checkbox.setChecked(True)
@@ -144,6 +154,7 @@ class SidePanel(QWidget):
         crop_layout.addWidget(self.crop_film_radio)
         crop_layout.addWidget(self.crop_image_radio)
         form.addRow(self.tr("切り出し範囲"), crop_layout)
+        form.addRow(self.tr(""), self.crop_orientation_swap_button)
 
         visibility_layout = QHBoxLayout()
         visibility_layout.addWidget(self.film_area_visibility_checkbox)
@@ -205,6 +216,7 @@ class SidePanel(QWidget):
         self.save_button.clicked.connect(self.saveRequested.emit)
         self.film_area_visibility_checkbox.toggled.connect(self.filmAreaVisibilityToggled.emit)
         self.image_area_visibility_checkbox.toggled.connect(self.imageAreaVisibilityToggled.emit)
+        self.crop_orientation_swap_button.clicked.connect(self.cropOrientationSwapRequested.emit)
 
     def load_settings(self, settings: ProcessingSettings) -> None:
         """既存セッションを開いた際、シグナルを発火させずに表示を同期する。"""
