@@ -169,6 +169,110 @@ def _draw_perforations(
         y += spacing
 
 
+@dataclass
+class SyntheticFilmStrip:
+    pixels: np.ndarray  # float32, [0,1], RGB
+    #: 画像中央に最も近い1コマ分の、上下範囲（y0, y1）と左右範囲（x0, x1：露出部分、
+    #: パーフォレーションを除く）。detect_film_area()の検証に用いる。
+    main_frame_y_range: tuple[int, int]
+    main_frame_x_range: tuple[int, int]
+
+
+def make_synthetic_film_strip(
+    *,
+    canvas_size: tuple[int, int] = (2400, 900),  # (h, w)
+    num_frames: int = 3,
+    tilt_deg: float = 3.0,
+    seed: int = 0,
+) -> SyntheticFilmStrip:
+    """実際の撮影スタイル（ライトボックス上のフィルムストリップを、複数コマが上下に
+    部分的に写り込む形で撮影したもの）を模した合成画像を作る。フィルムの物理構造
+    （パーフォレーション列・コマ間の未露光部分）に基づく検出アルゴリズム
+    （film_area_detector.py）の結合テストに用いる。"""
+    h, w = canvas_size
+    rng = np.random.default_rng(seed)
+
+    strip_half_w = w * 0.30
+    strip_cx = w / 2.0
+    tilt = math.radians(tilt_deg)
+    # 各行yにおけるストリップ中心のxオフセット（傾き）。
+    offset_at = lambda y: (y - h / 2.0) * math.tan(tilt)  # noqa: E731
+
+    canvas = np.full((h, w, 3), 0.97, dtype=np.float32)  # 背景（透過光）
+    film_base_rgb = np.array([0.72, 0.72, 0.72], dtype=np.float32)
+
+    frame_h = h / num_frames
+    divider_h = max(6, int(frame_h * 0.08))
+
+    for y in range(h):
+        cx = strip_cx + offset_at(y)
+        x0, x1 = int(cx - strip_half_w), int(cx + strip_half_w)
+        x0, x1 = max(0, x0), min(w, x1)
+        if x1 <= x0:
+            continue
+        canvas[y, x0:x1] = film_base_rgb
+
+    content_inset = strip_half_w * 2 * 0.22
+    main_frame_y_range: Optional[tuple[int, int]] = None
+    main_frame_x_range: Optional[tuple[int, int]] = None
+
+    for i in range(num_frames):
+        f_y0 = i * frame_h
+        f_y1 = (i + 1) * frame_h
+        content_y0 = int(f_y0 + divider_h / 2)
+        content_y1 = int(f_y1 - divider_h / 2)
+        if content_y1 <= content_y0:
+            continue
+        base_level = float(rng.uniform(0.25, 0.55))
+        for y in range(content_y0, content_y1):
+            cx = strip_cx + offset_at(y)
+            cx0, cx1 = cx - strip_half_w + content_inset, cx + strip_half_w - content_inset
+            x0, x1 = int(cx0), int(cx1)
+            x0, x1 = max(0, x0), min(w, x1)
+            if x1 <= x0:
+                continue
+            noise = rng.normal(0, 0.12, size=(x1 - x0,)).astype(np.float32)
+            row_vals = np.clip(base_level + noise, 0.02, 0.9)
+            canvas[y, x0:x1, 0] = row_vals
+            canvas[y, x0:x1, 1] = row_vals
+            canvas[y, x0:x1, 2] = row_vals
+
+        center_y = (content_y0 + content_y1) / 2.0
+        if main_frame_y_range is None or abs(center_y - h / 2.0) < abs(
+            (main_frame_y_range[0] + main_frame_y_range[1]) / 2.0 - h / 2.0
+        ):
+            main_frame_y_range = (content_y0, content_y1)
+            mid_y = int(center_y)
+            cx_mid = strip_cx + offset_at(mid_y)
+            main_frame_x_range = (
+                int(cx_mid - strip_half_w + content_inset),
+                int(cx_mid + strip_half_w - content_inset),
+            )
+
+    # パーフォレーション（背景色の切り欠き）をストリップ左右端寄りに並べる。
+    hole_w = max(4, int(strip_half_w * 0.22))
+    hole_h = max(6, int(h * 0.012))
+    spacing = hole_h * 2.6
+    y = hole_h
+    while y < h - hole_h:
+        cx = strip_cx + offset_at(y)
+        for hole_cx in (cx - strip_half_w * 0.72, cx + strip_half_w * 0.72):
+            x0, y0 = int(hole_cx - hole_w / 2), int(y - hole_h / 2)
+            x1, y1 = int(hole_cx + hole_w / 2), int(y + hole_h / 2)
+            x0, x1 = max(0, x0), min(w, x1)
+            y0, y1 = max(0, y0), min(h, y1)
+            if x1 > x0 and y1 > y0:
+                canvas[y0:y1, x0:x1] = 0.97
+        y += spacing
+
+    assert main_frame_y_range is not None and main_frame_x_range is not None
+    return SyntheticFilmStrip(
+        pixels=canvas,
+        main_frame_y_range=main_frame_y_range,
+        main_frame_x_range=main_frame_x_range,
+    )
+
+
 def save_as_jpeg(frame: SyntheticFrame, path: Path, quality: int = 95) -> None:
     array_u8 = np.clip(frame.pixels * 255.0, 0, 255).astype(np.uint8)
     Image.fromarray(array_u8, mode="RGB").save(path, format="JPEG", quality=quality)
