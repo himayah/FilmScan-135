@@ -79,6 +79,12 @@ class ImageCanvas(QGraphicsView):
 
         self.show_film_area = True
         self.show_image_area = True
+        # 表示上の回転のみを保持する状態。元画像の画素データ・検出枠座標
+        # （ProcessingSettings）は一切変更せず、QGraphicsViewの表示変換（ビュー自体の
+        # 回転）のみを操作する。縦長画像（撮影スタイル上ほとんどの画像がこれに該当する）を
+        # 境界線補正する際、ウィンドウの横幅に対して画像が縦に長すぎるため左右に大きな
+        # 余白ができ作業しづらいというユーザー指摘への対応（rotate_view_90()）。
+        self._view_rotation_deg = 0
 
     def set_base_image(self, pixmap: QPixmap) -> None:
         if self._base_item is not None:
@@ -87,6 +93,31 @@ class ImageCanvas(QGraphicsView):
         self._base_item.setZValue(0)
         self._scene.addItem(self._base_item)
         self._scene.setSceneRect(QRectF(pixmap.rect()))
+        # 回転ボタンで変更した表示回転は画像を切り替えても維持し、新しい画像を
+        # 現在のビューポートへ改めてフィットさせる。
+        self._fit_view()
+
+    def rotate_view_90(self) -> None:
+        """表示のみを90度回転する。画像データ・検出枠候補線（film_area/image_area）の
+        座標はいずれもシーン座標系で保持されているため、ビュー自体を回転させれば
+        画像・枠線・四隅ハンドルは常に連動して回転して見える。ドラッグ操作時の
+        スクリーン座標→シーン座標変換もQGraphicsViewが自動的に処理するため、
+        ハンドル操作（_clamp_handle_pos・_update_live_polygon・MainWindow側の
+        _on_corner_moved）側の変更は不要。"""
+        self.rotate(90)
+        self._view_rotation_deg = (self._view_rotation_deg + 90) % 360
+        self._fit_view()
+
+    def _fit_view(self) -> None:
+        """現在の表示回転を保ったまま、画像全体がビューポートに収まるよう
+        スケールを合わせる。縦長画像を90度回転した際に生じていた左右の無駄な
+        余白を解消する（回転後は画像が横長になり、ウィンドウの横幅を活かせる）。"""
+        if self._base_item is None:
+            return
+        rect = self._scene.sceneRect()
+        if rect.width() <= 0 or rect.height() <= 0:
+            return
+        self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
 
     def set_overlay(
         self,

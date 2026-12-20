@@ -127,6 +127,16 @@ class MainWindow(QMainWindow):
             button.clicked.connect(lambda _, s=stage: self._set_preview_stage(s))
             stage_layout.addWidget(button)
 
+        rotate_view_button = QPushButton(self.tr("表示を90度回転"))
+        rotate_view_button.setToolTip(
+            self.tr(
+                "画面上の表示のみを90度回転します。縦長画像の境界線補正時の"
+                "無駄な余白を減らすための機能で、保存される画像には影響しません。"
+            )
+        )
+        rotate_view_button.clicked.connect(self.image_canvas.rotate_view_90)
+        stage_layout.addWidget(rotate_view_button)
+
         layout.addWidget(stage_bar)
         layout.addWidget(self.image_canvas, stretch=1)
         return container
