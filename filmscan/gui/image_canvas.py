@@ -49,6 +49,7 @@ class CornerHandleItem(QGraphicsEllipseItem):
 
     def itemChange(self, change, value):
         if change == QGraphicsItem.GraphicsItemChange.ItemPositionChange and self._emit_enabled:
+            value = self._canvas._clamp_handle_pos(value)
             self._canvas._update_live_polygon(self._index, value)
         return super().itemChange(change, value)
 
@@ -92,29 +93,77 @@ class ImageCanvas(QGraphicsView):
         film_area: Optional[QuadCorners],
         image_area: Optional[QuadCorners],
         active_corners: Optional[QuadCorners],
+        original_size: tuple[int, int],
     ) -> None:
         """film_area・image_areaの枠線を描画し、active_corners（現在ドラッグ対象の四隅）には
-        CornerHandleItemを配置する。いずれかが未検出(None)の場合、対応する枠線は表示しない。"""
+        CornerHandleItemを配置する。いずれかが未検出(None)の場合、対応する枠線は表示しない。
+
+        四隅座標（film_area・image_area・active_corners）は元画像のフル解像度座標系で
+        渡される（詳細設計書7.3節・論点D5）。一方、シーンに表示されているのは
+        generate_preview()で縮小されたプレビュー画像であるため、【実装時の修正】
+        フル解像度座標をそのままシーン座標として使うと、プレビューの縮小率に応じて
+        枠線・ハンドルが実際の画像上の位置から大きくずれる（元画像の長辺が
+        DEFAULT_MAX_DIMENSIONを超える通常のスキャン画像では、台形が画像からはみ出し、
+        ハンドルも画像外に見切れる）。original_size（元画像の(height, width)）と現在の
+        シーン矩形（表示中のプレビュー画像のサイズ）の比率でフル解像度座標をスケーリング
+        してから描画することで、この不一致を解消する。"""
         self._clear_overlay()
 
-        if film_area is not None and self.show_film_area:
-            self._film_area_item = self._make_polygon_item(film_area, _FILM_AREA_COLOR)
+        original_h, original_w = original_size
+        scene_rect = self._scene.sceneRect()
+        scale_x = scene_rect.width() / original_w if original_w else 1.0
+        scale_y = scene_rect.height() / original_h if original_h else 1.0
+
+        def to_scene(quad: Optional[QuadCorners]) -> Optional[QuadCorners]:
+            if quad is None:
+                return None
+            return QuadCorners.from_points(
+                [(x * scale_x, y * scale_y) for x, y in quad.as_list()]
+            )
+
+        scene_film_area = to_scene(film_area)
+        scene_image_area = to_scene(image_area)
+        scene_active_corners = to_scene(active_corners)
+
+        if scene_film_area is not None and self.show_film_area:
+            self._film_area_item = self._make_polygon_item(scene_film_area, _FILM_AREA_COLOR)
             if active_corners is film_area:
                 self._active_polygon_item = self._film_area_item
 
-        if image_area is not None and self.show_image_area:
-            self._image_area_item = self._make_polygon_item(image_area, _IMAGE_AREA_COLOR)
+        if scene_image_area is not None and self.show_image_area:
+            self._image_area_item = self._make_polygon_item(scene_image_area, _IMAGE_AREA_COLOR)
             if active_corners is image_area:
                 self._active_polygon_item = self._image_area_item
 
-        if active_corners is not None:
-            points = active_corners.as_list()
+        if scene_active_corners is not None:
+            points = scene_active_corners.as_list()
             for index, (x, y) in enumerate(points):
                 handle = CornerHandleItem(index, self)
-                handle.setPos(x, y)
+                # 初期配置時もハンドル全体が画像内に収まるよう、中心位置をクランプする
+                # （ユーザー要望：「コントローラは必ず画像内に来るようにして」）。
+                clamped = self._clamp_handle_pos(QPointF(x, y))
+                handle.setPos(clamped)
                 handle._emit_enabled = True
                 self._scene.addItem(handle)
                 self._corner_handles.append(handle)
+
+    def _clamp_handle_pos(self, pos: QPointF) -> QPointF:
+        """ハンドル（半径_HANDLE_RADIUSの円）全体が画像（シーン矩形）内に収まるよう、
+        中心座標を内側にクランプする。初期配置時とドラッグ中の両方から呼ばれる。"""
+        rect = self._scene.sceneRect()
+        if rect.width() <= 0 or rect.height() <= 0:
+            return pos
+
+        min_x, max_x = rect.left() + _HANDLE_RADIUS, rect.right() - _HANDLE_RADIUS
+        if min_x > max_x:
+            min_x = max_x = rect.center().x()
+        min_y, max_y = rect.top() + _HANDLE_RADIUS, rect.bottom() - _HANDLE_RADIUS
+        if min_y > max_y:
+            min_y = max_y = rect.center().y()
+
+        x = min(max(pos.x(), min_x), max_x)
+        y = min(max(pos.y(), min_y), max_y)
+        return QPointF(x, y)
 
     def _update_live_polygon(self, index: int, new_pos: QPointF) -> None:
         """ドラッグ中の軽量な視覚更新。ProcessingSettings・Undo・プレビュー再描画には

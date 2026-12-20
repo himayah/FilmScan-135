@@ -307,6 +307,7 @@ class MainWindow(QMainWindow):
         if self._current_session is None:
             return
         settings = self._current_session.settings
+        original_size = self._current_session.loaded_image.pixels.shape[:2]
         if stage == PreviewStage.WITH_DETECTION_OVERLAY:
             active = (
                 settings.film_area_corners
@@ -314,10 +315,10 @@ class MainWindow(QMainWindow):
                 else settings.image_area_corners
             )
             self.image_canvas.set_overlay(
-                settings.film_area_corners, settings.image_area_corners, active
+                settings.film_area_corners, settings.image_area_corners, active, original_size
             )
         else:
-            self.image_canvas.set_overlay(None, None, None)
+            self.image_canvas.set_overlay(None, None, None, original_size)
 
     def _on_film_area_visibility_toggled(self, visible: bool) -> None:
         self.image_canvas.show_film_area = visible

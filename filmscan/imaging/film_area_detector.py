@@ -93,11 +93,28 @@ def detect_film_area(pixels: np.ndarray) -> DetectionResult:
         if image_quad is not None:
             image_quad = image_quad / scale
 
+    # cv2.approxPolyDP()の近似誤差や縮小探索のスケール変換により、四隅座標が
+    # 元画像のごくわずかに外側（例：x=-0.4やx=width+0.6）にはみ出すことがある。
+    # GUI層（7.3節）で表示する台形が画像からはみ出さないよう、ここで元画像の
+    # 範囲内にクランプしておく。
+    if film_quad is not None:
+        film_quad = _clip_quad_to_bounds(film_quad, w_full, h_full)
+    if image_quad is not None:
+        image_quad = _clip_quad_to_bounds(image_quad, w_full, h_full)
+
     return DetectionResult(
         film_area=_quad_to_corners(film_quad) if film_quad is not None else None,
         image_area=_quad_to_corners(image_quad) if image_quad is not None else None,
         confidence=confidence,
     )
+
+
+def _clip_quad_to_bounds(quad: np.ndarray, width: int, height: int) -> np.ndarray:
+    """四隅座標を[0, width-1] x [0, height-1]の範囲にクランプする。"""
+    clipped = quad.copy()
+    clipped[:, 0] = np.clip(clipped[:, 0], 0, width - 1)
+    clipped[:, 1] = np.clip(clipped[:, 1], 0, height - 1)
+    return clipped
 
 
 def _mask_outside_quad(gray: np.ndarray, quad: np.ndarray) -> np.ndarray:
