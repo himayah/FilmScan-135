@@ -1,0 +1,37 @@
+# -*- coding: utf-8 -*-
+"""主な操作を実際のイベントで行い、動作を確かめながら画面を保存する"""
+import sys; sys.dont_write_bytecode = True
+from モック import *
+from PySide6.QtTest import QTest
+app = QApplication(sys.argv); dress(app); out = HERE / "画面例"; out.mkdir(exist_ok=True)
+w = Main(); w.setAttribute(Qt.WA_DontShowOnScreen)
+def go(ms=60): QTest.qWait(ms)
+def shot(n, x=None): go(120); (x or w).grab().save(str(out / f"{n}.png"))
+def check(n, c): print("OK " if c else "NG ", n)
+def move(p, down=True): b = Qt.LeftButton if down else Qt.NoButton; QApplication.sendEvent(w.strip.viewport(), QMouseEvent(QEvent.MouseMove, QPointF(p), QPointF(p), b, b, Qt.NoModifier)); go(30)
+def at(u, v): return w.strip.mapFromScene(QPointF(u, v))
+S = w.s; w.resize(1440, 900); w.show(); go(300)
+w.mode(0); shot("1_全コマ")
+w.mode(1); w.filt.setCurrentIndex(1); go(); shot("2_要確認_1440x900"); check("要確認11コマに絞れる", w.list.count() == 11)
+a = w.cur; QTest.keyClick(w.list, Qt.Key_Return); go(); check("Enterで確定し次へ", S.status(a) == "done" and w.cur != a and S.status(w.cur) == "review" and w.list.count() == 10)
+w.undo(0); check("元に戻す", S.status(a) == "review")
+w.folder.setCurrentIndex(3); w.open("IMG_0516"); w.resize(2400, 980); go(300); check("横長の画面では左右に並ぶ", w.split.orientation() == Qt.Horizontal); shot("3_0516_修正前")
+move(at(12, 14), False); check("枠の外で候補を表示", w.strip.hover is not None); shot("4_0516_候補を表示")
+QTest.mouseClick(w.strip.viewport(), Qt.LeftButton, pos=at(12, 14)); go(); e = S.edges("IMG_0516"); check("クリックした所が枠に入る", e["L"]["pos"] < 12 < e["R"]["pos"] + .3); w.undo(0)
+QTest.mousePress(w.strip.viewport(), Qt.LeftButton, pos=at(-12, 14)); [move(at(-12 + x, 14)) for x in (3, 6, 9.7)]; QTest.mouseRelease(w.strip.viewport(), Qt.LeftButton, pos=at(-2.3, 14)); go()
+e = S.edges("IMG_0516"); check(f"枠をつかんで0516を直せる 左辺{e['L']['pos']:.2f}(正解との差が0.3mm以内)", abs(e["L"]["pos"] + 20.92) < .3); shot("5_0516_修正後")
+p = at(e["R"]["pos"] + e["R"]["bow"], 14); QTest.mousePress(w.strip.viewport(), Qt.LeftButton, pos=p); move(p + QPoint(12, 0)); QTest.mouseRelease(w.strip.viewport(), Qt.LeftButton, pos=p + QPoint(12, 0)); go(); check("辺をドラッグできる", S.edges("IMG_0516")["R"]["src"] == "手動" and S.st["IMG_0516"]["off"]["R"] > .1)
+w.undo(0); check("ドラッグを元に戻せる", not S.st["IMG_0516"]["off"]["R"])
+QTest.keyClick(w.list, Qt.Key_Right); go(); i = S.st["IMG_0516"]["cand"]; w.undo(0); check("→キーで隣の位置", i == S.st["IMG_0516"]["cand"] + 1)
+w.folder.setCurrentIndex(1); w.mode(0); go(); w.mir1.setChecked(True); go(); check("裏返しが両画面で連動", w.mir2.isChecked() and S.mirror["fs001"])
+for i in range(14, 18): w.grid.item(i).setSelected(True)
+w.rotate(2); go(); check("複数コマをまとめて回転", [S.st[n]["turns"] for n in w.names()].count(2) == 4); w.resize(1600, 940); shot("6_まとめて回転")
+w.open("IMG_0489"); go(); w.sl["gamma"][0].setValue(150); go(); check("明るさ", S.st["IMG_0489"]["gamma"] == 1.5); w.resize(1600, 940); shot("7_仕上がり調整")
+w.folder.setCurrentIndex(3); w.mode(0); shot("11_送り穴まで_切替前"); a = S.render("IMG_0522", 800)[0]; w.pf1.setChecked(True); go(); b = S.render("IMG_0522", 800)[0]
+check(f"一括で送り穴まで含める {a.shape}→{b.shape}", w.pf2.isChecked() and b.shape[0] > a.shape[0] * 1.35 and all(w.thumb(n).height() > w.thumb(n).width() * .85 for n in w.names())); shot("12_送り穴まで_全コマ")
+w.open("IMG_0522"); w.resize(2400, 980); go(200); shot("13_送り穴まで_横長"); w.resize(1440, 900); go(200); shot("14_送り穴まで_1440x900"); w.folder.setCurrentIndex(2); check("ほかのフォルダには影響しない", not w.pf1.isChecked() and not S.perf.get("fs002"))
+w.pf2.setChecked(True); w.open("IMG_0495"); check("端が欠けるコマを知らせる", "黒になります" in w.why.text()); shot("15_端が写っていないコマ"); d = w.export_dialog(); d.setAttribute(Qt.WA_DontShowOnScreen); d.show(); shot("16_書き出し_送り穴まで", d); d.close(); w.pf2.setChecked(False); go(); check("オフで元に戻る", S.render("IMG_0522", 800)[0].shape == b.shape and S.render("IMG_0495", 800)[0].shape[0] < 560)
+d = w.export_dialog(); d.setAttribute(Qt.WA_DontShowOnScreen); d.show(); shot("8_書き出し", d); d.close()
+w.fa.setChecked(True); go(); shot("9_送り穴なし"); w.fa.setChecked(False)
+w.resize(1200, 720); go(200); shot("10_小さい画面"); w.demo_busy(); go(900); check("解析中の表示", w.prog.isVisible()); go(4500); check("解析中が終わる", not w.prog.isVisible())
+import time; t = time.time(); [w.show_frame(n) for n in w.names()[:10]]; print("1コマの表示 %.0fms" % ((time.time() - t) * 100))
