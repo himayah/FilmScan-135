@@ -20,7 +20,10 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-xdist>=3"]
 
-# 起動コマンドは、filmscan135-cli を M3、filmscan135 (GUI) を M4 で登録する
+[project.scripts]
+filmscan135-cli = "filmscan135.cli:main"
+
+# GUI の起動コマンド filmscan135 は M4 で登録する
 
 [tool.setuptools.packages.find]
 where = ["src"]

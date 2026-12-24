@@ -13,3 +13,15 @@ class ImageLoadError(FilmScanError):
 
 class LatticeError(FilmScanError):
     user_message = "送り穴を十分に見つけられませんでした"
+
+
+class RenderError(FilmScanError):
+    user_message = "四隅の指定が正しくありません"
+
+
+class SaveError(FilmScanError):
+    user_message = "書き出し先に保存できませんでした"
+
+
+class WorkerError(FilmScanError):
+    user_message = "処理が途中で止まりました。メモリが足りない可能性があります"

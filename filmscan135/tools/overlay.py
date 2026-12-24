@@ -21,13 +21,13 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from common import EDGES, TRUTH_NAME, TruthError, draw_text, image_files, load_truth
+from common import EDGES, TRUTH_NAME, TruthError, draw_text, load_truth
 from PIL import Image
 
 from filmscan135.core.models import Confidence, EdgeSource, FrameAnalysis, FrameBox, FrameSettings, RollValues
 from filmscan135.imaging import constants as C
 from filmscan135.imaging.lattice import film_to_px, px_to_film
-from filmscan135.imaging.loader import load_rgb
+from filmscan135.imaging.loader import list_images, load_rgb
 from filmscan135.imaging.pipeline import analyze, decide
 from filmscan135.imaging.roll import compute_roll, mixed_film
 
@@ -105,7 +105,7 @@ def _finish(job) -> tuple[dict, dict[str, float], Confidence]:
 
 
 def process(folder: Path, truth: dict[str, dict] | None, out: Path, ex) -> list[tuple[dict, dict[str, float], Confidence]]:
-    items = list(ex.map(analyze, image_files(folder)))
+    items = list(ex.map(analyze, list_images(folder)))
     roll: RollValues = compute_roll(items)
     out.mkdir(parents=True, exist_ok=True)
     done = list(ex.map(_finish, [(a, roll, (truth or {}).get(a.frame_id, {}), out) for a in items]))
@@ -159,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
     for f in a.folders:
         if not f.is_dir():
             ap.error(f"フォルダがありません: {f}")
-        if not image_files(f):
+        if not list_images(f):
             ap.error(f"写真がありません: {f}")
         if not a.no_truth and not (p := a.truth or f / TRUTH_NAME).is_file():
             ap.error(f"正解の記録がありません: {p}(annotate.py で作る。枠を描くだけなら --no-truth を付ける)")

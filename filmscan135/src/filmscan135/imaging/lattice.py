@@ -63,15 +63,21 @@ def wrap(u):
     return (u + C.PITCH / 2) % C.PITCH - C.PITCH / 2
 
 
-def resample(img: np.ndarray, m: FilmMap, u0: float, u1: float, v0: float, v1: float,
-             ppm: float, border: float = 0) -> np.ndarray:
-    """フィルム座標の長方形を、まっすぐな画像に展開する。写真の外は border"""
+def film_grid(m: FilmMap, u0: float, u1: float, v0: float, v1: float, ppm: float) -> np.ndarray:
+    """フィルム座標の長方形をまっすぐに展開するとき、各画素が読む元画像の位置 (行, 列, xy) float32"""
     nu, nv = int(round((u1 - u0) * ppm)), int(round((v1 - v0) * ppm))
     us, vs = u0 + (np.arange(nu) + 0.5) / ppm, v0 + (np.arange(nv) + 0.5) / ppm
     q = np.empty((nv, nu, 2), np.float32)
     for i in range(0, nv, _BLOCK):  # 一度に計算すると、帯1枚で数百MBを使い、並列にしたとき遅くなる
         u, v = np.meshgrid(us, vs[i:i + _BLOCK])
         q[i:i + _BLOCK] = film_to_px(m, np.stack([u.ravel(), v.ravel()], 1)).reshape(-1, nu, 2)
+    return q
+
+
+def resample(img: np.ndarray, m: FilmMap, u0: float, u1: float, v0: float, v1: float,
+             ppm: float, border: float = 0) -> np.ndarray:
+    """フィルム座標の長方形を、まっすぐな画像に展開する。写真の外は border"""
+    q = film_grid(m, u0, u1, v0, v1, ppm)
     return cv2.remap(img, q[..., 0], q[..., 1], cv2.INTER_LINEAR,
                      borderMode=cv2.BORDER_CONSTANT, borderValue=border)
 

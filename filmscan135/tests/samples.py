@@ -33,9 +33,13 @@ def marks(group: str) -> list:
 
 
 def pool() -> ProcessPoolExecutor:
-    """2つの組が同時に動いても、CPUを使い切らない数"""
-    n = max(1, min(12, ((os.cpu_count() or 2) - 2) // 2))
+    """3つの組が同時に動いても、CPUを使い切らない数"""
+    n = max(1, min(8, ((os.cpu_count() or 2) - 2) // 3))
     return ProcessPoolExecutor(n, initializer=cv2.setNumThreads, initargs=(1,))
+
+
+def sample_folder() -> Path:
+    return Path(os.environ["FILMSCAN135_SAMPLES"])
 
 
 def expected() -> dict[str, dict[str, str]]:
@@ -49,7 +53,7 @@ def manual_centers() -> dict[str, tuple[float, float]]:
 
 
 def _once(folder: Path, build):
-    """2つの組のうち先に来た方だけが build を行い、もう一方は結果を待つ"""
+    """いくつかの組のうち、最初に来たものだけが build を行い、ほかは結果を待つ"""
     result, error = folder / "done.pickle", folder / "failed"
     try:
         folder.mkdir()
@@ -57,7 +61,7 @@ def _once(folder: Path, build):
         limit = time.monotonic() + 600
         while not result.exists():
             if error.exists() or time.monotonic() > limit:
-                raise RuntimeError("もう一方の組で、第1パスが失敗した") from None
+                raise RuntimeError("ほかの組で、第1パスが失敗した") from None
             time.sleep(0.2)
         return pickle.loads(result.read_bytes())
     try:
@@ -79,7 +83,7 @@ class Samples:
         if "PYTEST_XDIST_WORKER" in os.environ:
             root = root.parent  # ワーカーに共通の場所
         self.work = root / "first"
-        paths = sorted(Path(os.environ["FILMSCAN135_SAMPLES"]).rglob("*.HEIC"))
+        paths = sorted(sample_folder().rglob("*.HEIC"))
         done = _once(self.work, lambda: list(ex.map(_first, [(p, self.work) for p in paths])))
         self.frames: dict[str, FrameAnalysis] = {a.path.stem: a for a in done}  # strip は None
         self.rolls_of: dict[str, list[str]] = defaultdict(list)
@@ -91,9 +95,10 @@ class Samples:
     def roll(self, stem: str) -> RollValues:
         return self.rolls[self.frames[stem].path.parent.name]
 
-    def decide_all(self, ex, centers=None):
-        jobs = [(self.work, n, self.roll(n), (centers or {}).get(n)) for n in self.frames]
-        return dict(zip(self.frames, ex.map(_decide, jobs)))
+    def decide_all(self, ex, centers=None, names=None):
+        names = list(names or self.frames)
+        jobs = [(self.work, n, self.roll(n), (centers or {}).get(n)) for n in names]
+        return dict(zip(names, ex.map(_decide, jobs)))
 
 
 def load(work: Path, stem: str) -> FrameAnalysis:

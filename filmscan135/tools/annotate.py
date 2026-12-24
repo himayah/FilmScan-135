@@ -16,12 +16,12 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from common import EDGES, TRUTH_NAME, TruthError, draw_text, image_files, load_truth, save_truth
+from common import EDGES, TRUTH_NAME, TruthError, draw_text, load_truth, save_truth
 
 from filmscan135.core.exceptions import FilmScanError
 from filmscan135.core.models import FilmMap
 from filmscan135.imaging.lattice import film_to_px, fit_lattice, px_to_film, resample
-from filmscan135.imaging.loader import encoded_gray, load_rgb
+from filmscan135.imaging.loader import encoded_gray, list_images, load_rgb
 from filmscan135.imaging.strip import V0, V1, u_range
 
 WINDOW = "annotate"
@@ -177,7 +177,7 @@ def annotate(a: Annotator, title: str) -> bool:
 
 
 def run(folder: Path, out: Path, redo: list[str], window: tuple[int, int]) -> int:
-    paths = image_files(folder)
+    paths = list_images(folder)
     if not paths:
         print("写真が見つかりません:", folder)
         return 1

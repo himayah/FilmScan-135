@@ -1,0 +1,153 @@
+"""コマンドラインからの一括処理。
+
+    filmscan135-cli 写真のフォルダ [--mirror] [--perforation] [--format tiff] ...
+
+1つのフォルダを1本のフィルムとして、解析・判定・書き出しを行う。手動の指定はできない。
+"""
+
+from __future__ import annotations
+
+import argparse
+import signal
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+from threading import Event
+
+from .app.batch import ExportStatus, Frame, Workers, output_folder, plan_export
+from .core.exceptions import FilmScanError
+from .core.models import Confidence, FrameSettings, RollSettings
+from .imaging.loader import list_images
+from .imaging.pipeline import decide
+from .imaging.roll import compute_roll, mixed_film
+from .imaging.saver import EXTENSIONS, ON_CONFLICT
+
+LABELS = {Confidence.HIGH: "自動", Confidence.ESTIMATED: "一部推定", Confidence.REVIEW: "要確認", Confidence.FAILED: "失敗"}
+
+
+def _quality(text: str) -> int:
+    n = int(text)
+    if not 1 <= n <= 95:  # Pillow は 95 を超える値を勧めていない
+        raise argparse.ArgumentTypeError("1〜95 で指定してください")
+    return n
+
+
+def _jobs(text: str) -> int:
+    n = int(text)
+    if n < 1:
+        raise argparse.ArgumentTypeError("1以上で指定してください")
+    return n
+
+
+def _parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="filmscan135-cli", description="135白黒ネガの写真から、ポジ画像を作る")
+    ap.add_argument("folder", type=Path, help="写真のフォルダ。1つのフォルダを1本のフィルムとして扱う。サブフォルダは読まない")
+    ap.add_argument("--out", type=Path, help="書き出し先(既定は、写真のフォルダの中の positive)")
+    ap.add_argument("--format", choices=EXTENSIONS, default="jpeg", help="jpeg=8bit、tiff=16bit(既定は jpeg)")
+    ap.add_argument("--quality", type=_quality, default=94, help="JPEGの品質(既定は 94)")
+    ap.add_argument("--mirror", action="store_true", help="裏返しに写したフィルム。左右を反転する")
+    ap.add_argument("--perforation", action="store_true", help="パーフォレーション(送り穴)まで含めて切り出す")
+    ap.add_argument("--on-conflict", choices=ON_CONFLICT, default="suffix",
+                    help="同じ名前のファイルがあるとき。suffix=番号を付ける(既定)、overwrite=上書き、skip=書き出さない")
+    ap.add_argument("--include-unreviewed", action="store_true", help="要確認のコマも書き出す。付けなければ除く")
+    ap.add_argument("--jobs", type=_jobs, help="同時に動かすプロセスの数(既定は、空きメモリとCPUから決める)")
+    return ap
+
+
+def _progress(text: str, end: bool = False) -> None:
+    if sys.stdout.isatty():
+        print(f"\r{text}", end="\n" if end else "", flush=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """終了コード: 0=すべて書き出した(除いた要確認を含む)、1=失敗や中止がある、2=指定の誤り"""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")  # 画面の文字コードで表せないファイル名で止まらない
+    ap = _parser()
+    o = ap.parse_args(argv)
+    if not o.folder.is_dir():
+        ap.error(f"フォルダがありません: {o.folder}")
+    settings = RollSettings(include_perforation=o.perforation, mirror=o.mirror, output_dir=o.out,
+                            output_format=o.format, jpeg_quality=o.quality, on_conflict=o.on_conflict)
+    try:
+        out = output_folder(o.folder, settings)
+    except ValueError as ex:
+        ap.error(str(ex))
+    photos = list_images(o.folder)
+    if not photos:
+        ap.error(f"写真がありません: {o.folder}(対応する形式: HEIC、JPEG、PNG、TIFF)")
+
+    cancel = Event()
+    previous = signal.signal(signal.SIGINT, lambda *_: cancel.set())
+    try:
+        return _run(o, photos, settings, out, cancel)
+    except FilmScanError as ex:
+        print(f"{ex.user_message}({ex})", file=sys.stderr)
+        return 1
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
+def _run(o: argparse.Namespace, photos: list[Path], settings: RollSettings, out: Path, cancel: Event) -> int:
+    start = time.perf_counter()
+    with Workers(o.jobs) as workers:
+        print(f"{o.folder}  {len(photos)}枚(同時に{workers.n}枚ずつ処理)")
+        found = {}
+        for a in workers.analyze(photos, cancel):
+            found[a.frame_id] = a
+            _progress(f"解析しています {len(found)} / {len(photos)}", len(found) == len(photos))
+        if cancel.is_set():
+            print("中止しました。書き出したファイルはありません")
+            return 1
+        frames, roll = _decide([found[p.name] for p in photos])
+        _report(frames, roll)
+        plan = plan_export(o.folder, photos, frames, settings, include_unreviewed=o.include_unreviewed)
+        results = []
+        for r in workers.export(plan.jobs, settings, cancel):
+            results.append(r)
+            _progress(f"書き出しています {len(results)} / {len(plan.jobs)}", len(results) == len(plan.jobs))
+
+    count = Counter(r.status for r in results)
+    print(f"\n書き出し {count[ExportStatus.SAVED]}枚 → {out}({time.perf_counter() - start:.0f}秒)")
+    if count[ExportStatus.SKIPPED]:
+        print(f"同じ名前のファイルがあるので書き出さなかった写真 {count[ExportStatus.SKIPPED]}枚")
+    if plan.unreviewed:
+        what = "確かめていない要確認のコマを含みます" if o.include_unreviewed else \
+            "要確認のコマは除きました(書き出すには --include-unreviewed)"
+        print(f"{what}: {len(plan.unreviewed)}枚  {', '.join(plan.unreviewed)}")
+    if plan.no_frame:
+        print(f"枠を決められず、書き出せなかった写真 {len(plan.no_frame)}枚  {', '.join(plan.no_frame)}")
+    for r in results:
+        if r.status is ExportStatus.FAILED:
+            print(f"失敗 {r.frame_id}: {r.error}({r.detail})")
+    if count[ExportStatus.CANCELLED]:
+        print(f"中止しました。残り {count[ExportStatus.CANCELLED]}枚は書き出していません")
+    return 1 if plan.no_frame or count[ExportStatus.FAILED] or count[ExportStatus.CANCELLED] else 0
+
+
+def _decide(items):
+    roll = compute_roll(items)
+    frames = []
+    for a in items:
+        d = decide(a, roll, FrameSettings())
+        frames.append(Frame(a, d, d))
+    return frames, roll
+
+
+def _report(frames: list[Frame], roll) -> None:
+    for f in frames:
+        d = f.decision
+        print(f"  {f.analysis.frame_id}  {LABELS[d.confidence]}{'  180度回転' if d.turned else ''}"
+              f"{'  ' + ' / '.join(d.reasons) if d.reasons else ''}")
+    count = Counter(f.decision.confidence for f in frames)
+    print("  ".join(f"{LABELS[c]} {count[c]}" for c in Confidence))
+    if roll.phi is None and not mixed_film(roll):
+        print("ロールの基準を求められませんでした。確信度を下げて続けます")
+    if mixed_film(roll):
+        print("別のフィルムが混ざっている可能性があります" + (f": {', '.join(roll.mixed)}" if roll.mixed else ""))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

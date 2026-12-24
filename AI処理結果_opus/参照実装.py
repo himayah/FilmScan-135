@@ -380,9 +380,9 @@ def base_surface(logI, u0, e):
         w = np.where(r < 0, 1 / (1 + (r / sg) ** 2), 1 / (1 + (r / (3 * sg)) ** 2))
     return (lambda u, v: np.clip(f(u, v) @ c, top - BASE_SPAN, top + .15)), float(1.48 * np.median(np.abs(r)))
 
-def tone_params(dens, tone):
-    """画像の部分の濃度から (lo, hi, gamma) を決める"""
-    d = np.maximum(dens, 0); h, w = d.shape; k = max(1, round(min(h, w) / 800)); c = d[int(.03 * h):int(.97 * h):k, int(.03 * w):int(.97 * w):k]
+def tone_params(dens, tone, ok=None):
+    """画像の部分の濃度から (lo, hi, gamma) を決める。ok が偽の画素(写真の外)は使わない"""
+    d = np.maximum(dens, 0); h, w = d.shape; k = max(1, round(min(h, w) / 800)); z = np.s_[int(.03 * h):int(.97 * h):k, int(.03 * w):int(.97 * w):k]; c = d[z] if ok is None else d[z][ok[z]]
     lo, hi = np.percentile(c, [.5, 99.7]); hi = max(hi, lo + tone["range_min"]); med = float(np.clip(np.median((c - lo) / (hi - lo)), .02, .98))
     return float(lo), float(hi), tone["gamma"] or float(np.clip(np.log(med) / np.log(tone["mid"]), 1.0, 1.6))   # 自動: 中央値を mid へ。上げ過ぎは粒子が目立つので1.6まで
 
@@ -437,8 +437,8 @@ def measure_tone(strip, u0, e, tone):
     """帯だけから 未露光面と (lo, hi, gamma) を決める。プレビューと書き出しで同じ値になる"""
     W, H = e["R"]["pos"] - e["L"]["pos"] - 2 * INSET, e["B"]["pos"] - e["T"]["pos"] - 2 * INSET; b, rb = base_surface(strip, u0, e); flat = b is not None and rb < .12
     U, V = frame_uv(e, int(W * S), int(H * S), INSET); x = from_strip(strip, u0, U, V); ok = x > -9.5
-    surf = b if flat else (lambda u, v, k=float(np.percentile(x[ok], 99.5)): np.full(np.shape(u), k)); d = (surf(U, V) - x) / np.log(10); d[~ok] = 0
-    return surf, tone_params(d, tone), bool(flat), rb
+    surf = b if flat else (lambda u, v, k=float(np.percentile(x[ok], 99.5)): np.full(np.shape(u), k)); d = (surf(U, V) - x) / np.log(10)
+    return surf, tone_params(d, tone, ok), bool(flat), rb
 
 def from_strip(strip, u0, U, V):
     return cv2.remap(strip, np.float32((U - u0) * S - .5), np.float32((V + 4.5) * S - .5), cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=OUTSIDE)

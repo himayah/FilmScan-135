@@ -9,8 +9,6 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from filmscan135.imaging.loader import SUFFIXES
-
 EDGES = "LRTB"
 TRUTH_NAME = "正解.json"
 FONTS = ("YuGothM.ttc", "meiryo.ttc", "msgothic.ttc")
@@ -18,11 +16,6 @@ FONTS = ("YuGothM.ttc", "meiryo.ttc", "msgothic.ttc")
 
 class TruthError(Exception):
     pass
-
-
-def image_files(folder: Path) -> list[Path]:
-    """フォルダの直下の写真。サブフォルダは見ない"""
-    return sorted(p for p in Path(folder).iterdir() if p.is_file() and p.suffix.lower() in SUFFIXES)
 
 
 def load_truth(path: Path) -> dict[str, dict]:

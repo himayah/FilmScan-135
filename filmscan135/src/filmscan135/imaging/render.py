@@ -1,0 +1,151 @@
+"""切り出しと描画: 書き出し用の画像、画面用のプレビュー、裏返しと回転(設計書4.8〜4.10)。
+
+render_* の戻り値は float32、0〜1、回転する前のポジ。finish は最後に1回だけ呼ぶ。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from ..core.exceptions import RenderError
+from ..core.models import DisplayStrip, FrameAnalysis, FrameBox, FrameDecision, ToneParams, ToneSettings
+from . import constants as C
+from .lattice import film_grid, film_to_px
+from .loader import load_image
+from .strip import V0, V1, frame_uv, read_strip
+from .tone import LN10, apply_tone, base_level, density_range, linear_luminance, measure_tone
+
+
+def load_linear(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    """8bit RGB と、線形輝度"""
+    rgb, luma = load_image(path)
+    return rgb, linear_luminance(rgb, luma)
+
+
+# ---------------------------------------------------------------- 帯
+
+
+def make_display_strip(path: Path, a: FrameAnalysis) -> DisplayStrip:
+    """階調の決定とプレビューに使う帯。設定によらない"""
+    rgb, lin = load_linear(path)
+    q = film_grid(a.map, a.u0, a.u1, V0, V1, C.STRIP_PPM)
+    negative = cv2.remap(rgb, q[..., 0], q[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    return DisplayStrip(a.u0, a.u1, _ln_strip(lin, q), negative)
+
+
+def _ln_strip(lin: np.ndarray, q: np.ndarray) -> np.ndarray:
+    return cv2.remap(np.log(lin), q[..., 0], q[..., 1], cv2.INTER_LINEAR,
+                     borderMode=cv2.BORDER_CONSTANT, borderValue=C.OUTSIDE)
+
+
+# ---------------------------------------------------------------- 描画
+
+
+def _output(box: FrameBox, ppm: float, perforation: bool) -> tuple[int, int, np.ndarray, np.ndarray]:
+    """出力の寸法 [px] と、GRID_STEP ごとの (u, v)。寸法は四隅で決める。辺の中央は反りで伸び縮みして見える"""
+    width = box.right.pos - box.left.pos - 2 * C.INSET
+    height = C.ROW_GAP + 2 * C.EDGE if perforation else box.bottom.pos - box.top.pos - 2 * C.INSET
+    nx, ny = int(round(width * ppm)), int(round(height * ppm))
+    return nx, ny, *frame_uv(box, nx, ny, C.GRID_STEP, perforation)
+
+
+def _spread(x: np.ndarray, nx: int, ny: int) -> np.ndarray:
+    """GRID_STEP ごとに計算したなめらかな量を、全画素へ広げる"""
+    i, j = np.meshgrid(np.arange(nx, dtype=np.float32) / C.GRID_STEP, np.arange(ny, dtype=np.float32) / C.GRID_STEP)
+    return cv2.remap(x.astype(np.float32), i, j, cv2.INTER_LINEAR)
+
+
+def render_full(path: Path, a: FrameAnalysis, box: FrameBox, p: ToneParams, t: ToneSettings,
+                perforation: bool) -> np.ndarray:
+    """書き出し用のポジ。元画像と同じ解像度"""
+    return _render_full(load_linear(path)[1], a, box, p, t, perforation)
+
+
+def render_export(path: Path, a: FrameAnalysis, box: FrameBox, t: ToneSettings, perforation: bool) -> np.ndarray:
+    """帯 → 階調の決定 → render_full を、元画像を1回だけ読んで行う。結果は別々に呼んだときと同じ"""
+    lin = load_linear(path)[1]
+    q = film_grid(a.map, a.u0, a.u1, V0, V1, C.STRIP_PPM)
+    d = DisplayStrip(a.u0, a.u1, _ln_strip(lin, q), np.empty((0, 0, 3), np.uint8))  # ネガの表示は要らない
+    del q
+    return _render_full(lin, a, box, measure_tone(d, box), t, perforation)
+
+
+def _render_full(lin: np.ndarray, a: FrameAnalysis, box: FrameBox, p: ToneParams, t: ToneSettings,
+                 perforation: bool) -> np.ndarray:
+    nx, ny, u, v = _output(box, a.lattice.px_per_mm, perforation)
+    q = film_to_px(a.map, np.stack([u.ravel(), v.ravel()], 1)).reshape(*u.shape, 2)
+    x, y = _spread(q[..., 0], nx, ny), _spread(q[..., 1], nx, ny)
+    f = cv2.remap(lin, x, y, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+    density = (_spread(base_level(p, u, v), nx, ny) - np.log(np.maximum(f, C.LUM_MIN))) / LN10
+    out = apply_tone(density, p, t, perforation)
+    h, w = lin.shape
+    out[(x < 0) | (y < 0) | (x > w - 1) | (y > h - 1)] = 0  # 写真の外は黒
+    return out
+
+
+def render_preview(d: DisplayStrip, box: FrameBox, p: ToneParams, t: ToneSettings, perforation: bool,
+                   long_side: int) -> np.ndarray:
+    """画面用のポジ。元画像を読まない。粒子が荒れて見えないよう、整数倍で作ってから平均して縮める"""
+    width = box.right.pos - box.left.pos
+    k = max(1, int(np.ceil(width * C.STRIP_PPM / long_side)))
+    nx, ny, u, v = _output(box, long_side * k / width, perforation)
+    x = read_strip(d, _spread(u, nx, ny), _spread(v, nx, ny))
+    out = apply_tone((_spread(base_level(p, u, v), nx, ny) - x) / LN10, p, t, perforation)
+    out[x < C.OUTSIDE_BELOW] = 0
+    return cv2.resize(out, (nx // k, ny // k), interpolation=cv2.INTER_AREA)
+
+
+# ---------------------------------------------------------------- 四隅の指定
+
+
+def valid_quad(quad_px: Sequence[tuple[float, float]]) -> bool:
+    """四隅が、見た目の時計回りに並んだ、ねじれのない(どの内角も180度未満の)四角形か"""
+    q = np.asarray(quad_px, float)
+    if q.shape != (4, 2) or not np.isfinite(q).all():
+        return False
+    e = np.roll(q, -1, 0) - q
+    n = np.roll(e, -1, 0)
+    return bool((e[:, 0] * n[:, 1] - e[:, 1] * n[:, 0] > 0).all())
+
+
+def render_quad(path: Path, quad_px: Sequence[tuple[float, float]], t: ToneSettings, scale: float = 1.0) -> np.ndarray:
+    """送り穴が見つからないコマ。元画像の座標の四隅(見た目の左上から時計回り)で切り出す。
+
+    反りと照明の補正はない。scale<1 は画面用。階調を変えないため、元の解像度で作ってから縮める
+    """
+    if not valid_quad(quad_px):
+        raise RenderError(f"四隅がねじれている: {quad_px}")
+    q = np.array(quad_px, np.float32)
+    side = np.hypot(*(np.roll(q, -1, 0) - q).T)  # 上、右、下、左
+    if side[1] + side[3] > side[0] + side[2]:  # 縦長なら、始点を1つずらして横長にする
+        q, side = np.roll(q, 1, 0), np.roll(side, 1)
+    w = max(2, int(round((side[0] + side[2]) / 2)))
+    h = max(2, int(round(w * C.QUAD_ASPECT)))
+    corners = np.array([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]], np.float32)
+    f = cv2.warpPerspective(load_linear(path)[1], cv2.getPerspectiveTransform(q, corners), (w, h),
+                            flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+    ln = np.log(np.maximum(f, C.LUM_MIN))
+    flat = float(np.log(np.percentile(f, C.FLAT_TOP)))
+    density = (flat - ln) / LN10
+    out = apply_tone(density, ToneParams(None, 0.0, 0.0, flat, *density_range(density)), t)
+    if scale < 1:
+        size = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+        out = cv2.resize(out, size, interpolation=cv2.INTER_AREA)
+    return out
+
+
+# ---------------------------------------------------------------- 裏返しと回転
+
+
+def auto_turns(auto: FrameDecision | None) -> int:
+    """自動の回転。反時計回り90度の回数。auto には、手動の位置を除いた自動判定を渡す(4.10)"""
+    return 2 if auto is not None and auto.turned else 0
+
+
+def finish(img: np.ndarray, mirror: bool, quarter_turns: int) -> np.ndarray:
+    """裏返し(左右反転)→ 反時計回りに90度 × quarter_turns"""
+    return np.ascontiguousarray(np.rot90(img[:, ::-1] if mirror else img, quarter_turns))

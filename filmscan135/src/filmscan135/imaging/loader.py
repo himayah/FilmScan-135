@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import re
 from pathlib import Path
 
 import cv2
@@ -17,6 +18,17 @@ HEIF_SUFFIXES = (".heic", ".heif")
 SUFFIXES = (*HEIF_SUFFIXES, ".jpg", ".jpeg", ".png", ".tif", ".tiff")
 
 Luma = tuple[float, float, float]
+
+
+def natural_key(name: str) -> list:
+    """自然順(IMG_9 の次が IMG_10)。大文字と小文字は区別しない"""
+    return [(0, int(x), "") if x.isdecimal() else (1, 0, x) for x in re.split(r"(\d+)", name.casefold())]
+
+
+def list_images(folder: Path) -> list[Path]:
+    """フォルダの直下にある写真。サブフォルダは見ない(1章)"""
+    files = [p for p in Path(folder).iterdir() if p.suffix.lower() in SUFFIXES and p.is_file()]
+    return sorted(files, key=lambda p: (natural_key(p.name), p.name))
 
 
 def load_image(path: Path) -> tuple[np.ndarray, Luma]:

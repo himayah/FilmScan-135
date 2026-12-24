@@ -1,10 +1,11 @@
-"""フィルム座標にまっすぐ展開した帯と、写っている範囲(設計書4.3)。"""
+"""フィルム座標にまっすぐ展開した帯と、写っている範囲(設計書4.3)、切り出す位置(4.8)。"""
 
 from __future__ import annotations
 
+import cv2
 import numpy as np
 
-from ..core.models import FilmMap
+from ..core.models import DisplayStrip, FilmMap, FrameBox
 from . import constants as C
 from .lattice import film_to_px, resample
 
@@ -39,3 +40,31 @@ def detection_strip(gray: np.ndarray, m: FilmMap, u0: float, u1: float) -> np.nd
     """検出用の帯。符号化グレーの自然対数 float32、40px/mm。写真の外は ln(3)"""
     p = resample(gray, m, u0, u1, V0, V1, C.STRIP_PPM)
     return np.log(np.maximum(p.astype(np.float32), C.GRAY_MIN))
+
+
+def read_strip(d: DisplayStrip, u: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """帯の (u, v) の明るさ。写真の外は OUTSIDE"""
+    return cv2.remap(d.ln_lum, ((u - d.u0) * C.STRIP_PPM - 0.5).astype(np.float32), ((v - V0) * C.STRIP_PPM - 0.5).astype(np.float32),
+                     cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=C.OUTSIDE)
+
+
+def frame_uv(box: FrameBox, nx: int, ny: int, step: int = 1, perforation: bool = False) -> tuple[np.ndarray, np.ndarray]:
+    """nx×ny の出力の各画素が読む (u, v)。step ごとに求める(右端と下端は、出力の少し外まで)。
+
+    四辺の曲線の間を補間するので、反りによる弓なりも伸びる。perforation では、上下を直線で切り、
+    左右の辺は上下辺より外側で端の値をそのまま使う
+    """
+    a = (np.arange(0, nx + step, step) + 0.5) / nx
+    b = (np.arange(0, ny + step, step) + 0.5) / ny
+    a, b = np.meshgrid(a, b)
+    if perforation:
+        v = -C.EDGE + (C.ROW_GAP + 2 * C.EDGE) * b
+        top, bottom = box.top.pos, box.bottom.pos
+        t = np.clip((2 * v - top - bottom) / (bottom - top), -1, 1)
+    else:
+        t = 2 * b - 1
+        s = 2 * a - 1
+        top, bottom = box.top.at(s) + C.INSET, box.bottom.at(s) - C.INSET
+        v = top + (bottom - top) * b
+    left, right = box.left.at(t) + C.INSET, box.right.at(t) - C.INSET
+    return left + (right - left) * a, v
