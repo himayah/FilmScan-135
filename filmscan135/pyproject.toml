@@ -27,6 +27,6 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "--dist loadgroup"  # 実写の回帰テストは1つのワーカーにまとめる(中で8プロセスを使うため)
-pythonpath = ["src", "tests"]
+addopts = "--dist loadgroup"  # 実写のテストは、組ごとに1つのワーカーにまとめる(中で複数のプロセスを使うため)
+pythonpath = ["src", "tests", "tools"]
 markers = ["samples: 実写のサンプルを使う回帰テスト(環境変数 FILMSCAN135_SAMPLES)"]

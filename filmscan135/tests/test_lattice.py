@@ -1,5 +1,7 @@
 """送り穴の格子(設計書4.2、11.1)"""
 
+from dataclasses import replace
+
 import cv2
 import numpy as np
 import pytest
@@ -8,7 +10,7 @@ from synth import PITCH, ROW_GAP, Scene
 
 from filmscan135.core.exceptions import LatticeError
 from filmscan135.imaging.constants import MEASURE_R
-from filmscan135.imaging.lattice import film_to_px, fit_lattice
+from filmscan135.imaging.lattice import _measure_clipped, _measure_hole, film_to_px, fit_lattice, px_to_film, wrap
 
 BENT = dict(tilt=(0.02, -0.015), curl_mm=0.25, bow_mm=0.3)
 
@@ -89,6 +91,22 @@ def test_clipped_row(angle, side):
     assert info.shear_deg < 1
 
 
+@pytest.mark.parametrize("measure", [lambda g, m, u, row: _measure_hole(g, m, u, row * ROW_GAP), _measure_clipped],
+                         ids=["全部写っている孔", "内側の辺だけで測る孔"])
+@pytest.mark.parametrize("row", [0, 1])
+@pytest.mark.parametrize("side", [-1, 1])
+def test_surround_outside_the_photo(side, row, measure):
+    """孔は写っているが、片側の周囲が写真の外に出る。外の黒を周囲の明るさに混ぜると、
+    明るいフィルムでは孔の縁を見失う。写真を切る前と同じ位置に測れること"""
+    img = synth.render(Scene())
+    img = cv2.GaussianBlur(255 - (255 - img) // 2, (0, 0), 3)  # 未露光部が孔の明るさに近く、縁がぼけた写真
+    m, _ = fit_lattice(img)
+    u = side * 3 * PITCH
+    x = round(film_to_px(m, [(u + side * 1.6, ROW_GAP / 2)])[0, 0])
+    cut = (img[:, :x], m) if side > 0 else (img[:, x:], replace(m, H=np.array([[1, 0, -x], [0, 1, 0], [0, 0, 1]]) @ m.H))
+    assert measure(*cut, u, row) == pytest.approx(measure(img, m, u, row), abs=0.005)
+
+
 @pytest.fixture(scope="module")
 def full_size():
     s = Scene(size=(4032, 3024), ppm=70, angle=1.5, **BENT)
@@ -147,3 +165,15 @@ def test_polynomial_is_clamped_outside_measured_range():
     extra = lambda u: film_to_px(m, [[u, 5]]) - film_to_px(h_only, [[u, 5]])
     assert np.allclose(extra(hi), extra(hi + 20))
     assert np.allclose(extra(lo), extra(lo - 20))
+
+
+def test_px_to_film_is_the_inverse():
+    s = Scene(angle=93, size=(1800, 2400), **BENT)
+    m, _ = fit_lattice(synth.render(s))
+    assert m.coef is not None
+    uv = np.array([(u, v) for u in np.linspace(-28, 28, 9) for v in np.linspace(-3, 31, 5)])
+    assert np.abs(px_to_film(m, film_to_px(m, uv)) - uv).max() < 1e-6
+
+
+def test_wrap():
+    assert np.allclose(wrap(np.array([0, 1, PITCH, PITCH + 1, -1, 3 * PITCH - 0.5])), [0, 1, 0, 1, -1, -0.5])

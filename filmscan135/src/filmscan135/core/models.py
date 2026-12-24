@@ -47,6 +47,19 @@ class EdgeCurve:
     score: float  # 0〜1が目安。負もありうる
     source: EdgeSource
 
+    def at(self, t):
+        return self.pos + self.tilt * t + self.bow * (1 - t * t)
+
+    @property
+    def mid(self) -> float:
+        """辺の中央の位置"""
+        return self.pos + self.bow
+
+    @property
+    def mean(self) -> float:
+        """辺の平均の位置"""
+        return self.pos + self.bow * 2 / 3
+
 
 @dataclass(frozen=True)
 class FrameBox:
@@ -54,6 +67,15 @@ class FrameBox:
     right: EdgeCurve
     top: EdgeCurve
     bottom: EdgeCurve
+
+    @property
+    def width(self) -> float:
+        """辺の中央で測ったコマ長"""
+        return self.right.mid - self.left.mid
+
+    @property
+    def center(self) -> float:
+        return (self.left.mid + self.right.mid) / 2
 
 
 @dataclass(frozen=True)
@@ -69,21 +91,21 @@ class LatticeInfo:
 
 @dataclass(frozen=True, eq=False)
 class FrameAnalysis:
-    """第1パスの結果"""
+    """第1パスの結果。失敗したコマ(error がある)では、path より後の、求められなかった値が None になる"""
 
     frame_id: str  # 拡張子付きファイル名。識別はすべてこれで行う
     path: Path
-    size: tuple[int, int]  # 幅、高さ
+    size: tuple[int, int] | None  # 幅、高さ。None=画像を読めなかった
     map: FilmMap | None
     lattice: LatticeInfo | None
-    u0: float
-    u1: float  # 写っている長手方向の範囲(コマの高さの中央で)
-    visible: tuple[float, float]  # コマの高さ全体が写っている長手方向の範囲
+    u0: float | None
+    u1: float | None  # 写っている長手方向の範囲(コマの高さの中央で)
+    visible: tuple[float, float] | None  # コマの高さ全体が写っている長手方向の範囲
     strip: np.ndarray | None  # 検出用の帯 float16、40px/mm。階調の計算には使わない
-    coarse_c: float
-    coarse_margin: float
+    coarse_c: float | None
+    coarse_margin: float | None
     box0: FrameBox | None  # 単独判定
-    error: str | None = None
+    error: str | None = None  # 画面に出す文言。詳しい理由はログに残す
 
 
 @dataclass(frozen=True)
@@ -124,7 +146,7 @@ class ToneParams:
 class FrameDecision:
     """第2パスの結果"""
 
-    box: FrameBox
+    box: FrameBox | None  # FAILED のときだけ None
     confidence: Confidence
     reasons: tuple[str, ...]
     turned: bool = False  # 180度回して置かれたコマと判定した

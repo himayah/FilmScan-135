@@ -14,6 +14,7 @@ import numpy as np
 PITCH, ROW_GAP, HOLE_W, HOLE_L = 4.75, 28.17, 2.80, 1.98
 FILM_EDGE = 3.415  # 孔の中心からフィルムの端まで
 BACKLIGHT, BASE = 245.0, 140.0  # ライトボックスと、未露光部の明るさ
+FRAME_W, FRAME_T, FRAME_B = 36.9, 1.60, 26.45  # 像の寸法と上下辺
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,10 @@ class Scene:
     light: float = 0.0  # 照明の傾き。画面の左右の端での明るさの変化の割合
     noise: float = 2.0
     frame_center: float = 1.0  # コマの中心の u。前後のコマは 38mm おき
+    frame_v: tuple[float, float] = (FRAME_T, FRAME_B)  # 上下辺の v
+    picture: tuple[float, float] = (85.0, 30.0)  # 像の明るさと、模様の振れ幅
+    pinch_mm: float = 0.0  # 左右の辺の弓なり。辺の中央が内側へ入る量
+    clear_bands: tuple[tuple[float, float], ...] = ()  # 像の中の、未露光と同じ明るさの帯(コマの中心からの u)
     truth: "Truth" = field(init=False)
 
     def __post_init__(self):
@@ -86,8 +91,13 @@ def render(s: Scene) -> np.ndarray:
     img = np.full((h, w), BASE, np.float32)
     # 像: 未露光部より暗い、ゆるやかな模様
     c = (u - s.frame_center + 19) % 38 - 19
-    picture = 85 + 30 * np.sin(u * 0.9) * np.cos(v * 0.7)
-    img += cover(_box(c, v - 14.025, 36.9, 24.85, 0.2)) * (picture - BASE)
+    picture = s.picture[0] + s.picture[1] * np.sin(u * 0.9) * np.cos(v * 0.7)
+    for a, b in s.clear_bands:
+        picture[(c > a) & (c < b)] = BASE
+    top, bottom = s.frame_v
+    t = np.clip((2 * v - top - bottom) / (bottom - top), -1, 1)
+    width = FRAME_W - 2 * s.pinch_mm * (1 - t * t)
+    img += cover(_box(c, v - (top + bottom) / 2, width, bottom - top, 0.2)) * (picture - BASE)
     # 孔とフィルムの外は、ライトボックスがそのまま見える
     i = np.round(u / PITCH)
     row = (v > ROW_GAP / 2).astype(np.float32)
@@ -99,6 +109,18 @@ def render(s: Scene) -> np.ndarray:
     img *= 1 + s.light * np.linspace(-1, 1, w, dtype=np.float32)
     img += np.random.default_rng(0).normal(0, s.noise, img.shape).astype(np.float32)
     return np.clip(img + 0.5, 0, 255).astype(np.uint8)
+
+
+def true_edges(s: Scene, to_film) -> dict[str, float]:
+    """四辺の中央の正しい位置を、検出した座標系で返す。to_film は 写真の画素 → 検出した (u, v)。
+
+    180度回した写真では u と v の向きが逆になるので、小さい方を左・上とする
+    """
+    c, (top, bottom), half = s.frame_center, s.frame_v, FRAME_W / 2 - s.pinch_mm
+    mid = (top + bottom) / 2
+    q = to_film(s.truth.to_px([(c - half, mid), (c + half, mid), (c, top), (c, bottom)]))
+    (left, right), (top, bottom) = sorted(q[:2, 0]), sorted(q[2:, 1])
+    return dict(left=left, right=right, top=top, bottom=bottom)
 
 
 def visible_holes(s: Scene, margin_px: float = 0) -> list[tuple[int, int]]:

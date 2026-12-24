@@ -19,6 +19,7 @@ log = logging.getLogger(__name__)
 
 _S = C.STRIP_PPM
 _NO_LIMIT = (-np.inf, np.inf)
+_BLOCK = 8  # 展開するとき、一度に計算する行数
 
 
 # ---------------------------------------------------------------- 写像
@@ -32,23 +33,45 @@ def _basis(uv: np.ndarray, full: bool) -> np.ndarray:
     return np.stack(terms, 1)
 
 
+def _correction(m: FilmMap, uv: np.ndarray) -> np.ndarray:
+    """射影変換に加える、反りとレンズ歪みの補正 [px]"""
+    if m.coef is None:
+        return np.zeros_like(uv)
+    w = uv.copy()
+    w[:, 0] = np.clip(w[:, 0], *m.u_range)
+    return _basis(w, len(m.coef) == 8) @ m.coef
+
+
 def film_to_px(m: FilmMap, uv) -> np.ndarray:
     """フィルム座標 (N, 2) [mm] → 元画像の座標 (N, 2) [px]"""
     uv = np.asarray(uv, float).reshape(-1, 2)
-    q = cv2.perspectiveTransform(uv[None], m.H)[0]
-    if m.coef is not None:
-        w = uv.copy()
-        w[:, 0] = np.clip(w[:, 0], *m.u_range)
-        q = q + _basis(w, len(m.coef) == 8) @ m.coef
-    return q
+    return cv2.perspectiveTransform(uv[None], m.H)[0] + _correction(m, uv)
+
+
+def px_to_film(m: FilmMap, xy) -> np.ndarray:
+    """元画像の座標 (N, 2) [px] → フィルム座標 (N, 2) [mm]。film_to_px の逆"""
+    xy = np.asarray(xy, float).reshape(-1, 2)
+    back = np.linalg.inv(m.H)
+    uv = cv2.perspectiveTransform(xy[None], back)[0]
+    for _ in range(10):  # 補正は数px以内でなだらかなので、数回で収束する
+        uv = cv2.perspectiveTransform((xy - _correction(m, uv))[None], back)[0]
+    return uv
+
+
+def wrap(u):
+    """最も近い送り穴からの距離 [mm]。−PITCH/2 以上、PITCH/2 未満"""
+    return (u + C.PITCH / 2) % C.PITCH - C.PITCH / 2
 
 
 def resample(img: np.ndarray, m: FilmMap, u0: float, u1: float, v0: float, v1: float,
              ppm: float, border: float = 0) -> np.ndarray:
     """フィルム座標の長方形を、まっすぐな画像に展開する。写真の外は border"""
     nu, nv = int(round((u1 - u0) * ppm)), int(round((v1 - v0) * ppm))
-    u, v = np.meshgrid(u0 + (np.arange(nu) + 0.5) / ppm, v0 + (np.arange(nv) + 0.5) / ppm)
-    q = film_to_px(m, np.stack([u.ravel(), v.ravel()], 1)).astype(np.float32).reshape(nv, nu, 2)
+    us, vs = u0 + (np.arange(nu) + 0.5) / ppm, v0 + (np.arange(nv) + 0.5) / ppm
+    q = np.empty((nv, nu, 2), np.float32)
+    for i in range(0, nv, _BLOCK):  # 一度に計算すると、帯1枚で数百MBを使い、並列にしたとき遅くなる
+        u, v = np.meshgrid(us, vs[i:i + _BLOCK])
+        q[i:i + _BLOCK] = film_to_px(m, np.stack([u.ravel(), v.ravel()], 1)).reshape(-1, nu, 2)
     return cv2.remap(img, q[..., 0], q[..., 1], cv2.INTER_LINEAR,
                      borderMode=cv2.BORDER_CONSTANT, borderValue=border)
 
@@ -224,6 +247,18 @@ def _inside(m: FilmMap, uv, gray: np.ndarray) -> bool:
     return bool(q.min() >= 1 and q[:, 0].max() <= gray.shape[1] - 2 and q[:, 1].max() <= gray.shape[0] - 2)
 
 
+def _surround(p: np.ndarray, gray: np.ndarray, m: FilmMap, u: float, v0: float, v1: float) -> float | None:
+    """孔の両側のフィルムの明るさ。p は u ± MEASURE_R、v0〜v1 を展開したもの。
+
+    写真の外は黒く読まれるので、全部が写っている側だけを使う。どちらも写っていなければ None
+    """
+    R, w = C.MEASURE_R, C.MEASURE_SIDE
+    n = round(w * _S)
+    sides = [x.ravel() for x, a in ((p[:, :n], u - R), (p[:, -n:], u + R - w))
+             if _inside(m, [(x, y) for x in (a, a + w) for y in (v0, v1)], gray)]
+    return np.median(np.concatenate(sides)) if sides else None
+
+
 def _measure_hole(gray: np.ndarray, m: FilmMap, u: float, v: float) -> tuple[float, float] | None:
     """予測した位置の周りを展開し、4辺の半値の位置から孔の中心を求める"""
     R = C.MEASURE_R
@@ -233,8 +268,8 @@ def _measure_hole(gray: np.ndarray, m: FilmMap, u: float, v: float) -> tuple[flo
     mid, k = len(p) // 2, _S // 2
     core = slice(mid - k, mid + k)
     hi = np.median(p[core, core])
-    lo = np.median(np.r_[p[core, :k].ravel(), p[core, -k:].ravel()])
-    if hi - lo < C.MEASURE_CONTRAST:
+    lo = _surround(p[core], gray, m, u, v - 0.5, v + 0.5)
+    if lo is None or hi - lo < C.MEASURE_CONTRAST:
         return None
     level = (hi + lo) / 2
     pu, pv = np.median(p[core], 0), np.median(p[:, core], 1)
@@ -260,8 +295,9 @@ def _measure_clipped(gray: np.ndarray, m: FilmMap, u: float, row: int) -> tuple[
     pu = np.median(p[:q] if sign > 0 else p[-q:], 0)
     mid = len(pu) // 2
     core = slice(mid - k, mid + k)
-    hi, lo = np.median(pu[core]), np.median(np.r_[pu[:k], pu[-k:]])
-    if hi - lo < C.MEASURE_CONTRAST:
+    hi = np.median(pu[core])
+    lo = _surround(pu[None], gray, m, u, *((v0, v0 + q / _S) if sign > 0 else (v1 - q / _S, v1)))
+    if lo is None or hi - lo < C.MEASURE_CONTRAST:
         return None
     level = (hi + lo) / 2
     a, b = _crossing(pu, level, mid, -1), _crossing(pu, level, mid, 1)

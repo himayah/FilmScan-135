@@ -19,6 +19,7 @@ FRAME_PITCH = 8 * P           # コマ送り 38mm
 # ---- 検出の定数 ----
 S = 40                        # 展開解像度 [px/mm]
 STEP_TAU, EDGE_CAP = 0.04, 0.12     # 段差(自然対数輝度)の飽和値: 粗探索 / 精密化
+EDGE_TIE = 0.01                     # 精密化で、最高との得点の差がこれ以内なら同点とみなし、頭打ちにしない段差が大きい方を選ぶ
 STRONG, WEAK = 0.30, 0.12           # 縁の得点: これ以上なら単独で信頼 / 未満なら使わない
 BASE_SPAN = 0.35                    # 素抜け面の明るさの変化幅の上限(自然対数)
 MARGIN_MIN = 0.25                   # 次点候補との得点差
@@ -118,12 +119,17 @@ def crossing(p, th, i, step):
 def inside(M, pts, g):
     c = M(pts); return c.min() >= 1 and c[:, 0].max() <= g.shape[1] - 2 and c[:, 1].max() <= g.shape[0] - 2
 
+def around(p, M, u, v0, v1, g, k, R):
+    """孔の両側の明るさ。写真の外は黒く読まれるので、全部が写っている側だけを使う"""
+    x = [q.ravel() for q, a, b in ((p[:, :k], -R, k / S - R), (p[:, -k:], R - k / S, R)) if inside(M, [[u + i, j] for i in (a, b) for j in (v0, v1)], g)]
+    return np.median(np.concatenate(x)) if x else None
+
 def measure_hole(g, M, u, v, s=40, R=2.3):
     """予測位置の周りを展開し、4辺の半値点から孔中心をサブピクセルで測る"""
     if not inside(M, [[u - 1.5, v - 1.9], [u + 1.5, v - 1.9], [u - 1.5, v + 1.9], [u + 1.5, v + 1.9]], g): return None
     p = resample(g, M, u - R, u + R, v - R, v + R, s).astype(np.float32); m = len(p) // 2; k = s // 2
-    hi = np.median(p[m - k:m + k, m - k:m + k]); lo = np.median(np.r_[p[m - k:m + k, :k].ravel(), p[m - k:m + k, -k:].ravel()])
-    if hi - lo < 25: return None
+    hi = np.median(p[m - k:m + k, m - k:m + k]); lo = around(p[m - k:m + k], M, u, v - .5, v + .5, g, k, R)
+    if lo is None or hi - lo < 25: return None
     th = (hi + lo) / 2; pu, pv = np.median(p[m - k:m + k], 0), np.median(p[:, m - k:m + k], 1)
     e = [crossing(pu, th, m, -1), crossing(pu, th, m, 1), crossing(pv, th, m, -1), crossing(pv, th, m, 1)]
     if None in e or abs((e[1] - e[0]) / s - HOLE_L) > .3 or abs((e[3] - e[2]) / s - HOLE_W) > .35: return None
@@ -135,8 +141,8 @@ def measure_clipped(g, M, u, row, s=40, R=2.3):
     if not inside(M, [[u + a, e + sg * b] for a in (-1.5, 1.5) for b in (.5, -.7)], g): return None
     v0, v1 = (e - .7, e + .5) if sg > 0 else (e - .5, e + .7); q = int(.45 * s); k = s // 2
     p = resample(g, M, u - R, u + R, v0, v1, s).astype(np.float32); pu = np.median(p[:q] if sg > 0 else p[-q:], 0); m = len(pu) // 2
-    hi, lo = np.median(pu[m - k:m + k]), np.median(np.r_[pu[:k], pu[-k:]])
-    if hi - lo < 25: return None
+    hi, lo = np.median(pu[m - k:m + k]), around(pu[None], M, u, *((v0, v0 + q / s) if sg > 0 else (v1 - q / s, v1)), g, k, R)
+    if lo is None or hi - lo < 25: return None
     th = (hi + lo) / 2; a, b = crossing(pu, th, m, -1), crossing(pu, th, m, 1); pv = np.median(p[:, m - k:m + k], 1)
     d = crossing(pv, th, 2, 1) if sg > 0 else crossing(pv, th, len(pv) - 3, -1)
     if None in (a, b, d) or abs((b - a) / s - HOLE_L) > .3: return None
@@ -244,14 +250,15 @@ def coarse(L, u0, u1, phis=None, near=None):
     return dict(c=float(cs[i]), W=float(Wb[i]), score=float(best[i]), alt=float(best[far].max()))
 
 def fit_curve(Dm, x0, ts, offs, tilts, bows):
-    """x(t) = x0 + o + a t + b (1-t^2) を、縁の強さの合計が最大になるように選ぶ"""
-    C = np.clip(Dm, -EDGE_CAP, EDGE_CAP); C = np.where(C < 0, 1.5 * C, C); J = np.arange(len(C))[:, None]; best = (-9,)
+    """x(t) = x0 + o + a t + b (1-t^2) を、縁の強さの合計が最大になるように選ぶ。
+    濃い像では頭打ちで同点が並ぶので、ほぼ同点の中では、頭打ちにしない段差が最大のものを選ぶ。得点は最高点のまま"""
+    C = np.clip(Dm, -EDGE_CAP, EDGE_CAP); C = np.where(C < 0, 1.5 * C, C); J = np.arange(len(C))[:, None]; V, W = [], []
     for b in bows:
         for a in tilts:
             X = np.round(((x0 + a * ts + b * (1 - ts ** 2))[:, None] + offs[None]) * S).astype(int); ok = (X >= 0) & (X < C.shape[1])
-            v = np.where(ok, C[J, np.clip(X, 0, C.shape[1] - 1)], 0).mean(0); i = int(np.argmax(v))
-            if v[i] / EDGE_CAP > best[0]: best = (float(v[i] / EDGE_CAP), float(offs[i]), float(a), float(b))
-    return best
+            X = np.clip(X, 0, C.shape[1] - 1); V.append(np.where(ok, C[J, X], 0).mean(0)); W.append(np.where(ok, Dm[J, X], 0).mean(0, dtype=float))
+    V, W = np.array(V) / EDGE_CAP, np.array(W); n, i = divmod(int(np.argmax(np.where(V >= V.max() - EDGE_TIE, W, -9))), len(offs))
+    return float(V.max()), float(offs[i]), float(tilts[n % len(tilts)]), float(bows[n // len(tilts)])
 
 def refine_lr(L, u0, d):
     a, b, bl = int((2.2 + 4.5) * S), int((26 + 4.5) * S), S // 2; I = L[a:b]; I = I[:len(I) // bl * bl].reshape(-1, bl, L.shape[1]).mean(1)

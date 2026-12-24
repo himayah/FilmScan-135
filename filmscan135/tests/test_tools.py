@@ -1,0 +1,213 @@
+"""正解の記録と重ね描きの道具(設計書11.3)"""
+
+import csv
+import json
+
+import annotate
+import common
+import cv2
+import numpy as np
+import overlay
+import pytest
+import synth
+from PIL import Image
+from synth import Scene
+
+from filmscan135.imaging.lattice import film_to_px, fit_lattice, px_to_film
+
+SOFT = dict(picture=(124.0, 3.0))
+MM = {"L": (1 - 18.45, 14.0), "R": (1 + 18.45, 14.0), "T": (1.0, 1.60), "B": (1.0, 26.45)}  # 四辺の上の点
+
+
+@pytest.fixture(scope="module")
+def scene():
+    s = Scene(angle=2, **SOFT)
+    img = synth.render(s)
+    return s, img, fit_lattice(img)[0]
+
+
+def click_mm(a, u, v):
+    a.click(*a.view.to_window(u, v))
+
+
+def mark(a, key, u, v):
+    """だいたいの位置(1mmほど外す)を押して拡大し、縁の上を押す"""
+    assert a.edge == key and not a.zoomed
+    click_mm(a, u + 0.9, v - 0.7)
+    assert a.zoomed and a.edge == key
+    click_mm(a, u, v)
+    assert not a.zoomed
+
+
+def test_recorded_points_are_photo_pixels(scene):
+    s, img, m = scene
+    a = annotate.Annotator(img, m)
+    for k in "LRTB":
+        u, v = px_to_film(m, s.truth.to_px([MM[k]]))[0]
+        mark(a, k, u, v)
+    assert a.edge is None
+    for k, p in a.marks.items():
+        assert np.abs(s.truth.to_film([p])[0] - MM[k]).max() < 0.01
+
+
+def test_skip_undo_and_outside(scene):
+    _, img, m = scene
+    a = annotate.Annotator(img, m)
+    a.click(10, annotate.HEADER - 5)  # 説明の帯
+    assert not a.zoomed
+    mark(a, "L", -17, 14)
+    a.skip()
+    assert a.marks["R"] is None and a.edge == "T"
+    click_mm(a, 0, 1.6)
+    a.undo()  # 拡大をやめるだけ
+    assert not a.zoomed and a.edge == "T"
+    a.undo()
+    assert a.edge == "R" and "L" in a.marks
+    a.undo()
+    a.undo()  # 何も残っていなくても落ちない
+    assert a.edge == "L" and not a.marks
+
+
+def test_points_outside_the_photo_are_not_recorded(scene):
+    _, img, m = scene
+    a = annotate.Annotator(img, m)
+    click_mm(a, *px_to_film(m, [(5, 900)])[0])  # 写真の左端
+    assert a.zoomed
+    click_mm(a, *px_to_film(m, [(-30, 900)])[0])  # 拡大した中の、写真の外
+    assert a.zoomed and not a.marks
+
+
+def test_image(scene):
+    """検出した枠を描かない。拡大したときだけ、カーソルの位置に線を出す"""
+    _, img, m = scene
+    a = annotate.Annotator(img, m)
+    view = a.image("a.png", (300, 300))
+    assert view.shape == (a.overview.size[1] + annotate.HEADER, a.overview.size[0], 3)
+    picture = view[annotate.HEADER:]
+    assert (picture[..., 0] == picture[..., 1]).all() and (picture[..., 1] == picture[..., 2]).all()
+    click_mm(a, -17, 14)
+    line = a.image("a.png", (300, 300))
+    assert (line[annotate.HEADER + 5:, 300] == annotate.CURSOR).all()
+    assert not (a.image("a.png")[annotate.HEADER + 5:, 300] == annotate.CURSOR).all()
+
+
+@pytest.fixture(scope="module")
+def rendered():
+    """縁が弓なりのコマ4枚。1枚は180度回して置き、上下辺は中央からずらしておく"""
+    scenes = {f"IMG_{i}.png": Scene(size=(1920, 1300), ppm=32, angle=180 if i == 2 else i, pinch_mm=0.2,
+                                    frame_v=(1.50, 26.30), **SOFT) for i in range(4)}
+    return scenes, {name: synth.render(s) for name, s in scenes.items()}
+
+
+@pytest.fixture
+def photos(tmp_path, rendered):
+    scenes, images = rendered
+    folder = tmp_path / "ロール 1"
+    folder.mkdir()
+    for name, img in images.items():
+        Image.fromarray(img).save(folder / name, compress_level=1)
+    return folder, scenes
+
+
+def test_annotate_main_loop(photos, monkeypatch):
+    """窓の代わりに、決めた順でクリックとキーを送る"""
+    folder, scenes = photos
+    state = {}
+    keys = iter([ord("n")] * 4 + [13] + [ord("n")] * 2 + [ord("q")])  # 1枚目は全部「読めない」、2枚目の途中で終了
+    monkeypatch.setattr(cv2, "namedWindow", lambda *a: None)
+    monkeypatch.setattr(cv2, "setMouseCallback", lambda _, f: state.update(f=f))
+    monkeypatch.setattr(cv2, "imshow", lambda *a: None)
+    monkeypatch.setattr(cv2, "getWindowProperty", lambda *a: 1)
+    monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
+    monkeypatch.setattr(cv2, "waitKey", lambda _: next(keys))
+    assert annotate.main([str(folder)]) == 0
+    truth = common.load_truth(folder / "正解.json")
+    assert truth == {"IMG_0.png": {"size": [1920, 1300], "L": None, "R": None, "T": None, "B": None}}
+
+    # 続きから始まり、左の辺をクリックで記録する
+    seen = []
+
+    def wait(_):
+        seen.append(1)
+        if len(seen) == 1:
+            state["f"](cv2.EVENT_LBUTTONDOWN, 300, 500, 0, None)
+        elif len(seen) == 2:
+            state["f"](cv2.EVENT_LBUTTONDOWN, 700, 500, 0, None)
+        return -1 if len(seen) < 3 else ord("n") if len(seen) < 6 else 13 if len(seen) == 6 else ord("q")
+
+    monkeypatch.setattr(cv2, "waitKey", wait)
+    assert annotate.main([str(folder)]) == 0
+    truth = common.load_truth(folder / "正解.json")
+    assert set(truth) == {"IMG_0.png", "IMG_1.png"}
+    assert truth["IMG_1.png"]["L"] is not None and truth["IMG_1.png"]["R"] is None
+
+
+def test_broken_truth_is_not_overwritten(photos, capsys):
+    folder, _ = photos
+    p = folder / "正解.json"
+    for text in ("{壊れた", '{"frames": {"a": {"size": [10, 10], "L": [50, 5]}}}', '{"frames": {"a": {}}}'):
+        p.write_text(text, "utf8")
+        assert annotate.main([str(folder)]) == 1
+        assert overlay.main([str(folder)]) == 1
+        assert p.read_text("utf8") == text
+    assert "読めません" in capsys.readouterr().out
+
+
+def test_overlay(photos, capsys):
+    folder, scenes = photos
+    before = {p.name: p.read_bytes() for p in folder.iterdir()}
+    truth = {}
+    for name, s in scenes.items():
+        # 正解の点は、辺の中央ではなく端の近くに置く。弓なりの辺でも、その点の所で比べる
+        t, half = 0.8, 18.45 - 0.2 * (1 - 0.8**2)
+        v = (1.5 + 26.3) / 2 + t * 12.4
+        q = s.truth.to_px([(1 - half, v), (1 + half, v), (1 + 15, 1.50), (1 + 15, 26.30)])
+        if s.angle == 180:  # 左右と上下が入れ替わる
+            q = q[[1, 0, 3, 2]]
+        truth[name] = {"size": [1920, 1300], **dict(zip("LRTB", q.tolist()))}
+    truth["IMG_3.png"]["T"] = None
+    common.save_truth(folder / "正解.json", truth)
+    assert overlay.main([str(folder)]) == 0
+    text = capsys.readouterr().out
+    assert "0.3mm超 0" in text and "逆向きと判定: IMG_2.png" in text and "警告" not in text
+
+    out = folder / "検出結果"
+    with open(out / "検出結果.csv", encoding="utf-8-sig", newline="") as f:
+        rows = {r["コマ"]: r for r in csv.DictReader(f)}
+    assert rows.keys() == scenes.keys()
+    for name, r in rows.items():
+        assert r["確信度"] == "HIGH"
+        for k in "LRTB":
+            if truth[name][k] is None:
+                assert r[f"{k}_差mm"] == ""
+            else:
+                assert abs(float(r[f"{k}_差mm"])) < 0.08, (name, k)
+        with Image.open(out / f"{name}.jpg") as im:
+            assert max(im.size) == overlay.LONG_SIDE
+    assert {p.name: p.read_bytes() for p in folder.iterdir() if p.name in before} == before
+
+
+def test_overlay_reports_large_errors(photos, capsys):
+    folder, scenes = photos
+    s = scenes["IMG_0.png"]
+    truth = {"size": [1920, 1300], "L": s.truth.to_px([(1 - 18.25 + 0.5, 13.9)])[0].tolist(), "R": None, "T": None,
+             "B": None}
+    common.save_truth(folder / "正解.json", {"IMG_0.png": truth})
+    (folder / "壊れた.jpg").write_bytes(b"x")
+    assert overlay.main([str(folder)]) == 0
+    text = capsys.readouterr().out
+    assert "0.3mm超 1" in text and "IMG_0.png L" in text and "FAILED 1" in text
+
+
+def test_overlay_checks_the_photo_size(photos, capsys):
+    folder, _ = photos
+    common.save_truth(folder / "正解.json", {"IMG_0.png": {"size": [100, 100], "L": [5, 5], "R": None, "T": None, "B": None}})
+    assert overlay.main([str(folder)]) == 1
+    assert "大きさが違います" in capsys.readouterr().out
+
+
+def test_truth_file_is_readable_json(tmp_path):
+    p = tmp_path / "正解.json"
+    common.save_truth(p, {"写真.jpg": {"size": [10, 10], "L": [1, 2], "R": None, "T": None, "B": None}})
+    assert "写真.jpg" in p.read_text("utf8") and json.loads(p.read_text("utf8"))["schema_version"] == 1
+    assert not list(tmp_path.glob("*.part"))
