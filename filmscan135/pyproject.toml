@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "filmscan135"
+version = "0.1.0"
+description = "135白黒ネガの写真から、台形補正・切り出し・ネガポジ反転したポジ画像を作るアプリ"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+dependencies = [
+    "PySide6>=6.6,<7",
+    "opencv-python>=4.9",
+    "numpy>=1.26",
+    "Pillow>=11",
+    "pillow-heif>=1.0,<2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-xdist>=3"]
+
+# 起動コマンドは、filmscan135-cli を M3、filmscan135 (GUI) を M4 で登録する
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--dist loadgroup"  # 実写の回帰テストは1つのワーカーにまとめる(中で8プロセスを使うため)
+pythonpath = ["src", "tests"]
+markers = ["samples: 実写のサンプルを使う回帰テスト(環境変数 FILMSCAN135_SAMPLES)"]

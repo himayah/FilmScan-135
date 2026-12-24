@@ -21,3 +21,19 @@ Thumbs.db
 
 # ユーザーの実写真（個人の所有物のため、リポジトリにはコミットしない）
 /photos/
+
+# 写真はGitに入れない（プロジェクトの方針）。画像はすべて除外し、写真を含まない画像だけ個別に許可する。
+# 新しく許可するときは、人物・場所・個人情報が写っていないことを確かめてから追記する。
+/Samples/
+*.[jJ][pP][gG]
+*.[jJ][pP][eE][gG]
+*.[pP][nN][gG]
+*.[hH][eE][iI][cCfF]
+*.[tT][iI][fF]
+*.[tT][iI][fF][fF]
+*.[dD][nN][gG]
+!/docs/images/*.png
+!/filmscan135/src/filmscan135/**/*.png
+
+# filmscan135 の設定ファイル（写真のフォルダに作られる）
+filmscan135.json

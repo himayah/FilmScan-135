@@ -1,0 +1,9 @@
+# Verified versions (design 6). ASCII only: pip on Japanese Windows reads this file as cp932.
+PySide6==6.11.1
+PySide6_Addons==6.11.1
+PySide6_Essentials==6.11.1
+shiboken6==6.11.1
+opencv-python==5.1.0.95
+numpy==2.5.1
+pillow==13.0.0
+pillow_heif==1.9.0

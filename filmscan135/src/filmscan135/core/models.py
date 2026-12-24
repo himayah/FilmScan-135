@@ -1,0 +1,162 @@
+"""データの型(設計書3.2)。座標系は設計書3.1。
+
+配列を持つ型は eq=False とし、比較は同一性で行う(配列どうしの == は真偽値にならないため)。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from pathlib import Path
+
+import numpy as np
+
+
+class Confidence(str, Enum):
+    HIGH = "high"  # 四辺とも整合
+    ESTIMATED = "estimated"  # 一部をロール値や反対側の辺から推定
+    REVIEW = "review"  # 要確認
+    FAILED = "failed"  # 孔が見つからない等。四隅の手動指定だけ可能
+    # 「手動」は確信度ではなく FrameSettings の有無で判断する
+
+
+class EdgeSource(str, Enum):
+    MEASURED = "measured"
+    INFERRED = "inferred"  # 反対側の辺+コマ長
+    ROLL = "roll"  # ロール値
+    PLACEHOLDER = "placeholder"  # 仮置き
+    MANUAL = "manual"
+
+
+@dataclass(frozen=True, eq=False)
+class FilmMap:
+    """フィルム座標 (u, v) [mm] → 元画像 [px]。計算は imaging.lattice.film_to_px。"""
+
+    H: np.ndarray  # 3x3
+    coef: np.ndarray | None  # 残差の多項式 (4または8)x2 [px]
+    u_range: tuple[float, float]  # 多項式を使う範囲。外側は端の値で止める
+
+
+@dataclass(frozen=True)
+class EdgeCurve:
+    """t∈[-1,1] に対して x(t) = pos + tilt·t + bow·(1−t²)"""
+
+    pos: float
+    tilt: float
+    bow: float
+    score: float  # 0〜1が目安。負もありうる
+    source: EdgeSource
+
+
+@dataclass(frozen=True)
+class FrameBox:
+    left: EdgeCurve
+    right: EdgeCurve
+    top: EdgeCurve
+    bottom: EdgeCurve
+
+
+@dataclass(frozen=True)
+class LatticeInfo:
+    n_holes: int
+    rms_h_mm: float  # 射影変換だけの残差
+    rms_mm: float  # 多項式で補正した後の残差
+    px_per_mm: float
+    vertical: bool
+    row_shift: int
+    shear_deg: float
+
+
+@dataclass(frozen=True, eq=False)
+class FrameAnalysis:
+    """第1パスの結果"""
+
+    frame_id: str  # 拡張子付きファイル名。識別はすべてこれで行う
+    path: Path
+    size: tuple[int, int]  # 幅、高さ
+    map: FilmMap | None
+    lattice: LatticeInfo | None
+    u0: float
+    u1: float  # 写っている長手方向の範囲(コマの高さの中央で)
+    visible: tuple[float, float]  # コマの高さ全体が写っている長手方向の範囲
+    strip: np.ndarray | None  # 検出用の帯 float16、40px/mm。階調の計算には使わない
+    coarse_c: float
+    coarse_margin: float
+    box0: FrameBox | None  # 単独判定
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class RollValues:
+    phi: float | None  # None=基準が足りない、または位相がそろわない
+    width: float
+    top: float
+    bottom: float
+    n_frames: int  # 多い方の向きに置いたコマの値
+    turned: tuple[str, ...] = ()  # 180度回して置かれた基準コマ。空なら逆向きは考えない
+    mixed: tuple[str, ...] = ()  # 別のフィルムの疑いがあるコマ。警告に使うだけ
+
+
+@dataclass(frozen=True, eq=False)
+class DisplayStrip:
+    """階調の決定とプレビューに使う帯。40px/mm、範囲は FrameAnalysis.strip と同じ"""
+
+    u0: float
+    u1: float
+    ln_lum: np.ndarray  # ln(線形輝度) float32。写真の外は -20
+    rgb: np.ndarray  # ネガの表示用 uint8
+
+
+@dataclass(frozen=True)
+class ToneParams:
+    """1コマに1組。プレビューと書き出しで同じものを使う"""
+
+    surface: tuple[float, ...] | None  # 未露光面の係数。None=面を使わない
+    surface_center: float
+    surface_top: float  # 係数の基準の u と、値の上限を決める明るさ
+    flat_level: float  # surface が None のときに使う一定の明るさ
+    lo: float
+    hi: float
+    gamma: float
+
+
+@dataclass(frozen=True)
+class FrameDecision:
+    """第2パスの結果"""
+
+    box: FrameBox
+    confidence: Confidence
+    reasons: tuple[str, ...]
+    turned: bool = False  # 180度回して置かれたコマと判定した
+
+
+@dataclass
+class ToneSettings:
+    gamma: float | None = None  # None=自動。手で決めるときの範囲は 0.6..2.4
+    black: float = 0.0  # 自動で決めた濃度範囲(hi − lo)に対する割合。-0.2..0.4
+    white: float = 0.0  # 同上。-0.2..0.6
+
+
+@dataclass
+class FrameSettings:
+    """手動の指定。サイドカーに保存する"""
+
+    center_px: tuple[float, float] | None = None  # コマ中心のおおよその位置(元画像の座標)
+    edge_offset_mm: dict[str, float] = field(default_factory=dict)  # "L","R","T","B"。decide の結果への加算
+    quad_px: list[tuple[float, float]] | None = None  # FAILED時の四隅
+    approved_edges_px: list[tuple[float, float]] | None = None  # 確定時の四辺(L,R,T,B)の中央
+    approved: bool = False  # 利用者が枠を確定した
+    quarter_turns: int | None = None  # 反時計回り90度の回数。None=自動。手で回したら合計の回数を入れる
+    tone: ToneSettings = field(default_factory=ToneSettings)
+    exclude: bool = False
+
+
+@dataclass
+class RollSettings:
+    include_perforation: bool = False  # 全コマ共通。コマごとの例外は設けない
+    mirror: bool = False
+    output_dir: Path | None = None
+    output_format: str = "jpeg"
+    jpeg_quality: int = 94
+    tiff_bit_depth: int = 16
+    on_conflict: str = "suffix"
