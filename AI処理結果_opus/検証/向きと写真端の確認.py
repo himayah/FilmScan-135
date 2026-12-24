@@ -39,7 +39,7 @@ def turn_test(po, d, G, B):
     def run(tag, dist, flips):
         A = dict(zip(ns, po.map(solo, [(d, n, dist, n in flips) for n in ns], 4))); RO = {k: m.roll_values([A[stem(r)] for r in v]) for k, v in G.items()}
         z = po.map(final, [((d, stem(r), dist, stem(r) in flips), RO[k], A[stem(r)]["c0"], B[stem(r)][1]) for k, v in G.items() for r in v], 4); h = [x for x in z if B[x[0]][0] == "HIGH"]; c = collections.Counter(x[1] for x in z)
-        print(f"{tag} 位相{dist:+.1f}mm HIGH {c['HIGH']} ESTIMATED {c['ESTIMATED']} REVIEW {c['REVIEW']} / 混在の警告 {sum(len(v['mixed']) for v in RO.values())} / 0.3mm超 {sum(x[2] > .3 for x in h)}(要確認でない {sum(x[2] > .3 and x[1] != 'REVIEW' for x in h)}) / 候補へ動かしても直らない {sum(x[4] > .3 for x in h)} / 上下辺0.15mm超 {sum(x[3] > .15 for x in h)}")
+        print(f"{tag} 位相{dist:+.1f}mm HIGH {c['HIGH']} ESTIMATED {c['ESTIMATED']} REVIEW {c['REVIEW']} / 混在の警告 {sum(bool(v['mixed']) or (v['phi'] is None and v['n'] >= 3) for v in RO.values())}組 / 0.3mm超 {sum(x[2] > .3 for x in h)}(要確認でない {sum(x[2] > .3 and x[1] != 'REVIEW' for x in h)}) / 候補へ動かしても直らない {sum(x[4] > .3 for x in h)} / 上下辺0.15mm超 {sum(x[3] > .15 for x in h)}")
     for q in (0, .3, -.3, .6, -.6, 1., -1., 1.6, -1.6, 2.3): run("サンプルのまま", q, ())
     for q in (0, .6, 1., 1.6): run("1枚おきに180度回す", q, set(ns[1::2]))
 

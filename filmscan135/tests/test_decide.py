@@ -1,5 +1,6 @@
 """最終決定と確信度の規則、手動の位置、候補(設計書4.4〜4.7)。写真は使わず、帯から始める"""
 
+import logging
 from dataclasses import replace
 
 import numpy as np
@@ -9,7 +10,7 @@ from film import BASE, GOOD_LATTICE, PPM, Film, analysis, failed, film_map, ln_s
 from filmscan135.core.models import Confidence, EdgeSource, FrameSettings, RollValues
 from filmscan135.imaging import constants as C
 from filmscan135.imaging import pipeline as P
-from filmscan135.imaging.frame_finder import _vote, refine_lr
+from filmscan135.imaging.frame_finder import _vote, refine_lr, refine_tb
 from filmscan135.imaging.pipeline import candidates, decide
 
 HIGH, ESTIMATED, REVIEW = Confidence.HIGH, Confidence.ESTIMATED, Confidence.REVIEW
@@ -180,6 +181,43 @@ def test_weak_edge_and_different_width():
     assert decide(b, roll(width=36.4), AUTO).confidence is HIGH
 
 
+def test_top_and_bottom_without_usable_columns():
+    """コマの範囲が帯の外なら、測ったことにせず仮置きとする。最終決定ではロール値になる"""
+    f = Film()
+    found = refine_tb(ln_strip(f), f.u[0], 100.0, 136.9, 1.5, 26.5, C.TB_RANGE)
+    assert [(e.pos, e.score, e.source) for e in found] == [(1.5, 0.0, PLACEHOLDER), (26.5, 0.0, PLACEHOLDER)]
+    assert P._settle_tb(found[0], 1.5, is_top=True).source is ROLL
+
+
+# ---------------------------------------------------------------- ログ
+
+
+def test_log_of_a_decision(plain, caplog):
+    """孔数・残差・列ずれ・向き・四辺の得点・確信度・理由を、コマごとに残す(9章)"""
+    _, a = plain
+    a = replace(a, lattice=replace(GOOD_LATTICE, n_holes=23, rms_mm=0.0124, row_shift=-1))
+    with caplog.at_level(logging.INFO, logger=P.__name__):
+        d = decide(a, roll(), AUTO)
+    b = d.box
+    for part in ("a.png", "孔23", "残差0.012mm", "列ずれ-1", "逆向き=False", "手動の中心=なし", "high", "四辺とも整合",
+                 f"左{b.left.score:.2f} 右{b.right.score:.2f} 上{b.top.score:.2f} 下{b.bottom.score:.2f}"):
+        assert part in caplog.text
+    assert "範囲の端" not in caplog.text
+
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger=P.__name__):
+        d = decide(a, roll(phi=None), FrameSettings(center_px=u_to_px(a.map, 1.25)))
+    assert "手動の中心=1.25" in caplog.text and "estimated" in caplog.text and P.NO_PHASE in caplog.text
+
+
+@pytest.mark.parametrize("width, logged", [(36.0, True), (36.9, False), (37.6, True)])
+def test_log_of_the_width_limit(width, logged, caplog):
+    a = analysis(Film(width=width))
+    with caplog.at_level(logging.INFO, logger=P.__name__):
+        decide(a, roll(width=width), AUTO)
+    assert ("範囲の端" in caplog.text) == logged
+
+
 # ---------------------------------------------------------------- 端が写っていない
 
 
@@ -235,6 +273,14 @@ def test_turned_frame(phi):
         assert errors(d, f).max() < 0.04
 
 
+@pytest.mark.parametrize("phi", [0.0, None])
+def test_equal_misfit_means_the_majority(phi):
+    """位相でも上下辺でも向きを区別できないときは、多い方の向きとする"""
+    d = decide(analysis(Film(center=0.0, tb_step=0)), roll(phi=phi, top=1.50, bottom=26.30, turned=("x",)), AUTO)
+    assert not d.turned
+    assert (d.box.top.pos, d.box.bottom.pos) == (1.50, 26.30)
+
+
 def test_turned_frame_in_a_roll_without_others():
     """逆向きのコマが基準になければ、逆向きは考えない。位相が合わないので要確認になる"""
     f = Film(center=-1.0)
@@ -284,14 +330,17 @@ def test_saved_center_survives_a_shift_of_the_origin(plain):
     assert (b1.top.mean, b1.bottom.mean) == pytest.approx((b0.top.mean, b0.bottom.mean))
 
 
-def test_edge_offsets_are_added_last(plain):
+@pytest.mark.parametrize("offsets", [{"L": -0.5, "B": 0.25}, {"T": -0.2, "R": 0.4}, {"L": 1, "R": 2, "T": 3, "B": 4}])
+def test_edge_offsets_are_added_last(plain, offsets):
     _, a = plain
     base = decide(a, roll(), AUTO)
-    d = decide(a, roll(), FrameSettings(edge_offset_mm={"L": -0.5, "B": 0.25}))
-    assert d.box.left.pos - base.box.left.pos == pytest.approx(-0.5)
-    assert d.box.bottom.pos - base.box.bottom.pos == pytest.approx(0.25)
-    assert (d.box.right, d.box.top) == (base.box.right, base.box.top)
-    assert sources(d) == (EdgeSource.MANUAL, MEASURED, MEASURED, EdgeSource.MANUAL)
+    d = decide(a, roll(), FrameSettings(edge_offset_mm=offsets))
+    for k, side in {"L": "left", "R": "right", "T": "top", "B": "bottom"}.items():
+        before, after = getattr(base.box, side), getattr(d.box, side)
+        if k in offsets:
+            assert after == replace(before, pos=before.pos + offsets[k], source=EdgeSource.MANUAL)
+        else:
+            assert after == before
     assert (d.confidence, d.reasons) == (base.confidence, base.reasons)
 
 

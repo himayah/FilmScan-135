@@ -2,6 +2,7 @@
 
 import csv
 import json
+from dataclasses import replace
 
 import annotate
 import common
@@ -185,6 +186,48 @@ def test_overlay(photos, capsys):
         with Image.open(out / f"{name}.jpg") as im:
             assert max(im.size) == overlay.LONG_SIDE
     assert {p.name: p.read_bytes() for p in folder.iterdir() if p.name in before} == before
+
+
+def test_overlay_stops_without_truth(photos, tmp_path, capsys):
+    """正解がないまま、誤りが0件だったように見せない。処理を始める前に止める"""
+    folder, _ = photos
+    for extra in ([], ["--truth", str(tmp_path / "打ち間違い.json")], ["--truth", str(folder)]):
+        with pytest.raises(SystemExit) as stop:
+            overlay.main([str(folder), *extra])
+        assert stop.value.code == 2
+        assert "正解の記録がありません" in capsys.readouterr().err
+    assert not (folder / "検出結果").exists()
+
+
+def test_overlay_only_draws_when_asked(photos, capsys):
+    folder, _ = photos
+    assert overlay.main([str(folder), "--no-truth"]) == 0
+    text = capsys.readouterr().out
+    assert "正解とは比べていません" in text and "HIGH 4" in text and "mm超" not in text
+    assert len(list((folder / "検出結果").glob("*.jpg"))) == 4
+
+
+def test_overlay_names_frames_without_truth(photos, capsys):
+    folder, _ = photos
+    size = {"size": [1920, 1300]}
+    common.save_truth(folder / "正解.json", {"IMG_1.png": {**size, **dict.fromkeys("LRTB")},  # 四辺とも読めない
+                                           "IMG_2.png": {**size, **dict.fromkeys("RTB"), "L": [100, 600]},
+                                           "名前違い.png": {**size, "L": [5, 5], "R": None, "T": None, "B": None}})
+    assert overlay.main([str(folder)]) == 0
+    text = capsys.readouterr().out
+    assert "警告: HIGHとESTIMATED: 正解と比べられないコマ 3/4" in text
+    assert "IMG_0.png, IMG_1.png, IMG_3.png" in text
+    assert "正解のある辺 1/16" in text
+
+
+def test_overlay_warns_of_mixed_film(photos, capsys, monkeypatch):
+    folder, _ = photos
+    normal = overlay.compute_roll
+    for change, words in ((dict(mixed=("IMG_1.png",)), "あります: IMG_1.png"), (dict(phi=None), "コマは特定できません")):
+        monkeypatch.setattr(overlay, "compute_roll", lambda items: replace(normal(items), **change))
+        assert overlay.main([str(folder), "--no-truth"]) == 0
+        text = capsys.readouterr().out
+        assert "警告: 別のフィルム" in text and words in text
 
 
 def test_overlay_reports_large_errors(photos, capsys):

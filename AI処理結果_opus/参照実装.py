@@ -417,15 +417,16 @@ def roll_values(rs):
     if len(good) >= 3:
         seeds = [dict(NOMINAL, phi=f["c"] % P, **{k: f[k] for k in "TB" if f[k] is not None}) for f in good]; v = min(seeds, key=lambda v: sum(min(fit(f, v), fit(f, turned(v))) for f in good))
         back = lambda f: dict(f, c=None if f["c"] is None else -f["c"], T=None if f["B"] is None else D - f["B"], B=None if f["T"] is None else D - f["T"])
+        opposite = lambda v: [fit(f, v) - fit(f, turned(v)) > TURN_MIN for f in F]
         for _ in range(4):
-            rev = [fit(f, v) - fit(f, turned(v)) > TURN_MIN for f in F]
-            if sum(rev) * 2 > len(F): v = turned(v); continue        # 多い方の向きを基準にする
+            rev = opposite(v)
+            if sum(rev) * 2 > len(F): v = turned(v); rev = opposite(v)        # 多い方の向きを基準にする
             q = [back(f) if k else f for f, k in zip(F, rev)]; v = center(q, v)
         d = np.array([wrap(f["c"] - v["phi"]) for f in q if f["good"]]); ro.update(v, W=float(np.median([f["W"] for f in good])), rev=[f["name"] for f, k in zip(F, rev) if k and f["good"]])
         ro.update({k: NOMINAL[k] for k in "TB" if sum(f[k] is not None for f in q) < 3})        # 標本が足りない辺は既定値
         far = [f["name"] for f, x in zip(good, d) if abs(x) > .6]
-        if np.subtract(*np.percentile(d, [75, 25])) > PHASE_IQR: ro["phi"] = None
-        if len(far) >= 2 or ro["phi"] is None: ro["mixed"] = far     # 別のフィルムが混ざっている疑い(警告だけ)
+        if np.subtract(*np.percentile(d, [75, 25])) > PHASE_IQR: ro["phi"] = None      # 位相がばらばら。混在を疑うが、どのコマが別のフィルムかは分からない
+        elif len(far) >= 2: ro["mixed"] = far     # 別のフィルムが混ざっている疑い(警告だけ)
     else: ro.update(center([dict(f, c=None) for f in F], ro))
     return ro
 
@@ -529,7 +530,7 @@ def main():
         n = Path(r["path"]).stem; e, i = r["edges"], r["info"]; mid = {k: e[k]["pos"] + e[k]["bow"] * (1 if k in "LR" else 2 / 3) for k in "LRTB"}; g = gt.get(n, {})
         row = dict(コマ=n, ロール=Path(r["path"]).parent.name, 確信度=r["conf"], 中心の手動指定=bool(r["near"] is not None), 逆向き=r["turned"], 回転=r["turns"], 理由=r["why"], 孔数=i["n_holes"], 射影のみ残差mm=round(i["rms_h"], 3), 反り補正後残差mm=round(i["rms"], 3), px_per_mm=round(i["px_per_mm"], 1), 列ずれ補正=i["row_shift"], 得点差=round(r["margin"], 2))
         for k in "LRTB": row[k + "_mm"] = round(mid[k], 3); row[k + "_得点"] = round(e[k]["s"], 2); row[k + "_由来"] = r["src"][k]; row[k + "_誤差mm"] = round(mid[k] - g[k], 3) if g.get(k) is not None else ""
-        row.update(四隅のコマ長mm=round(e["R"]["pos"] - e["L"]["pos"], 3), 左の弓mm=round(e["L"]["bow"], 3), 右の弓mm=round(e["R"]["bow"], 3), 縦横比=round((e["R"]["pos"] - e["L"]["pos"]) / (mid["B"] - mid["T"]), 3), 平坦化=r.get("flat", ""), 素抜け面残差=round(r.get("base_rms", 0), 3), 濃度下限=round(r.get("d_range", (0, 0))[0], 3), 濃度上限=round(r.get("d_range", (0, 0))[1], 3), ガンマ=round(r.get("d_range", (0, 0, 0))[2], 2), 秒_読込=round(r["t_load"], 2), 秒_解析=round(r["t_ana"] + r["t_dec"], 2), 秒_描画=round(r.get("t_ren", 0), 2)); rows.append(row)
+        row.update(四隅のコマ長mm=round(e["R"]["pos"] - e["L"]["pos"], 3), 左の弓mm=round(e["L"]["bow"], 3), 右の弓mm=round(e["R"]["bow"], 3), 上の弓mm=round(e["T"]["bow"], 3), 下の弓mm=round(e["B"]["bow"], 3), **{f"{n_}の傾きmm": round(e[k]["tilt"], 3) for n_, k in zip("左右上下", "LRTB")}, 縦横比=round((e["R"]["pos"] - e["L"]["pos"]) / (mid["B"] - mid["T"]), 3), 平坦化=r.get("flat", ""), 素抜け面残差=round(r.get("base_rms", 0), 3), 濃度下限=round(r.get("d_range", (0, 0))[0], 3), 濃度上限=round(r.get("d_range", (0, 0))[1], 3), ガンマ=round(r.get("d_range", (0, 0, 0))[2], 2), 秒_読込=round(r["t_load"], 2), 秒_解析=round(r["t_ana"] + r["t_dec"], 2), 秒_描画=round(r.get("t_ren", 0), 2)); rows.append(row)
     if not a.only and not a.perforation:
         with open(a.out / "計測結果.csv", "w", newline="", encoding="utf-8-sig") as fp: w = csv.DictWriter(fp, rows[0].keys()); w.writeheader(); w.writerows(rows)
     print("計 %d枚 %.1f秒 (第1パス %.1f秒, %d並列)" % (len(rows), time.time() - t, t1, a.jobs)); 

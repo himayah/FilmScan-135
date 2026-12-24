@@ -116,7 +116,7 @@ class RollValues:
     bottom: float
     n_frames: int  # 多い方の向きに置いたコマの値
     turned: tuple[str, ...] = ()  # 180度回して置かれた基準コマ。空なら逆向きは考えない
-    mixed: tuple[str, ...] = ()  # 別のフィルムの疑いがあるコマ。警告に使うだけ
+    mixed: tuple[str, ...] = ()  # 別のフィルムの疑いがあるコマ。警告の要否は roll.mixed_film で決める
 
 
 @dataclass(frozen=True, eq=False)

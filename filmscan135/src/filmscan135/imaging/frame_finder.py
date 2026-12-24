@@ -169,8 +169,8 @@ def refine_tb(strip: np.ndarray, u0: float, left: float, right: float, top: floa
     m = max(i1 - i0, 0) // n
     u = (u0 + (np.arange(i0, i0 + m * n) + 0.5) / _S).reshape(m, n)
     clear = (np.abs(wrap(u)) > C.TB_HOLE_CLEAR).all(1)
-    if not clear.any():  # コマがほとんど写っていない
-        return tuple(EdgeCurve(p, 0.0, 0.0, 0.0, EdgeSource.MEASURED) for p in (top, bottom))
+    if not clear.any():  # コマがほとんど写っていない。測っていないので、渡された位置をそのまま返す
+        return tuple(EdgeCurve(p, 0.0, 0.0, 0.0, EdgeSource.PLACEHOLDER) for p in (top, bottom))
     x = strip[:, i0:i0 + m * n].reshape(len(strip), m, n).mean(2)[:, clear].T
     t = (u.mean(1)[clear] - (left + right) / 2) / ((right - left) / 2)
     step = _step(x, round(C.REFINE_WINDOW * _S), 0)

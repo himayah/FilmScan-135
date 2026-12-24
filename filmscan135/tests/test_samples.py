@@ -16,7 +16,7 @@ from filmscan135.imaging.frame_finder import coarse, refine_lr
 from filmscan135.imaging.lattice import film_to_px
 from filmscan135.imaging.loader import load_image
 from filmscan135.imaging.pipeline import candidates, decide
-from filmscan135.imaging.roll import compute_roll
+from filmscan135.imaging.roll import compute_roll, mixed_film
 
 pytestmark = samples.marks("samples")
 
@@ -24,6 +24,7 @@ HIGH, ESTIMATED, REVIEW = Confidence.HIGH, Confidence.ESTIMATED, Confidence.REVI
 SOURCES = {"測定": EdgeSource.MEASURED, "推定": EdgeSource.INFERRED, "ロール値": EdgeSource.ROLL,
            "仮置き": EdgeSource.PLACEHOLDER}
 SIDES = {"L": "left", "R": "right", "T": "top", "B": "bottom"}
+KANJI = {"L": "左", "R": "右", "T": "上", "B": "下"}  # 弓と傾きの列名
 
 
 @pytest.fixture(scope="module")
@@ -95,6 +96,20 @@ def test_edges_match_reference(manual, expected):
     assert not far
 
 
+def test_curves_match_reference(manual, expected):
+    """辺の中央だけでなく、端の位置・傾き・弓なりも同じ。傾きと弓は0.05刻みなので、0.02以内なら同じ刻みを選んでいる"""
+    far = []
+    for n, d in manual.items():
+        for k, side in SIDES.items():
+            e, row = getattr(d.box, side), expected[n]
+            bow, tilt = float(row[f"{KANJI[k]}の弓mm"]), float(row[f"{KANJI[k]}の傾きmm"])
+            pos = float(row[f"{k}_mm"]) - bow * (1 if k in "LR" else 2 / 3)
+            diff = np.array([e.pos - pos, e.tilt - tilt, e.bow - bow])
+            if np.abs(diff).max() > 0.02:
+                far.append((n, k, diff))
+    assert not far
+
+
 def test_judgement_matches_reference(manual, expected):
     different = []
     for n, d in manual.items():
@@ -112,7 +127,7 @@ def test_counts_and_turned_frames(auto, data):
     assert Counter(d.confidence for d in auto.values()) == {HIGH: 51, ESTIMATED: 6, REVIEW: 19}
     assert {n for n, d in auto.items() if d.turned} == TURNED
     assert auto["IMG_0516"].confidence is REVIEW
-    assert not any(r.mixed for r in data.rolls.values())
+    assert not any(mixed_film(r) for r in data.rolls.values())
 
 
 # ---------------------------------------------------------------- 位相の狂い、置いた向き
@@ -240,7 +255,7 @@ def test_other_cameras_and_turned_frames(simulated, data, auto, i):
     distance, alternate = SIMULATIONS[i]
     count = Counter(r[1] for r in results[i])
     assert abs(count[HIGH] - 51) <= 3, count
-    assert not any(v[i].mixed for v in rolls.values())
+    assert not any(mixed_film(v[i]) for v in rolls.values())
     sure = [r for r in results[i] if auto[r[0]].confidence is HIGH]  # 正しい位置が分かっているコマ
     assert not [r for r in sure if r[3] > 0.3 and r[1] is not REVIEW]
     assert not [r for r in sure if r[5] > 0.3]  # 誤ったコマも、候補へ動かせば直る

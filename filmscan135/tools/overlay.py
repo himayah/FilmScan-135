@@ -1,8 +1,9 @@
 """検出した四辺を元の写真に重ねた画像と、正解との差の表を作る(設計書11.3)。
 
-    python tools/overlay.py 写真のフォルダ ... [--truth 正解.json] [--out 出力先]
+    python tools/overlay.py 写真のフォルダ ... [--truth 正解.json | --no-truth] [--out 出力先]
 
 1つのフォルダを1本のロールとして、自動の判定だけを行う(手動の指定は使わない)。
+正解の記録がなければ、処理を始めずに止まる。正解と比べずに描くだけなら --no-truth を付ける。
 結果は、それぞれのフォルダの「検出結果」に置く。元の写真は変えない。
   画像: 赤=測定した辺、黄=推定した辺・ロール値、水色の十字=正解、緑の丸=送り穴の位置
   検出結果.csv: コマごとの確信度、理由、四辺の得点と正解との差 [mm](検出 − 正解)
@@ -28,7 +29,7 @@ from filmscan135.imaging import constants as C
 from filmscan135.imaging.lattice import film_to_px, px_to_film
 from filmscan135.imaging.loader import load_rgb
 from filmscan135.imaging.pipeline import analyze, decide
-from filmscan135.imaging.roll import compute_roll
+from filmscan135.imaging.roll import compute_roll, mixed_film
 
 LONG_SIDE = 1600
 LARGE = 0.3  # これを超える差は誤りとみなす(11.3の合格基準)
@@ -103,11 +104,11 @@ def _finish(job) -> tuple[dict, dict[str, float], Confidence]:
     return row, err, d.confidence
 
 
-def process(folder: Path, truth: dict[str, dict], out: Path, ex) -> list[tuple[dict, dict[str, float], Confidence]]:
+def process(folder: Path, truth: dict[str, dict] | None, out: Path, ex) -> list[tuple[dict, dict[str, float], Confidence]]:
     items = list(ex.map(analyze, image_files(folder)))
     roll: RollValues = compute_roll(items)
     out.mkdir(parents=True, exist_ok=True)
-    done = list(ex.map(_finish, [(a, roll, truth.get(a.frame_id, {}), out) for a in items]))
+    done = list(ex.map(_finish, [(a, roll, (truth or {}).get(a.frame_id, {}), out) for a in items]))
     with open(out / "検出結果.csv", "w", encoding="utf-8-sig", newline="") as f:
         names = list(dict.fromkeys(k for row, *_ in done for k in row))
         w = csv.DictWriter(f, names, restval="")
@@ -116,22 +117,31 @@ def process(folder: Path, truth: dict[str, dict], out: Path, ex) -> list[tuple[d
     phi = "なし" if roll.phi is None else f"{roll.phi:.2f}"
     print(f"\n■ {folder}  {len(done)}コマ")
     print(f"ロール値: 位相 {phi}  コマ長 {roll.width:.2f}  上 {roll.top:.2f}  下 {roll.bottom:.2f}  基準 {roll.n_frames}コマ")
-    if roll.mixed or (roll.phi is None and roll.n_frames >= C.ROLL_MIN):
-        print("警告: 別のフィルムが混ざっている可能性があります", ", ".join(roll.mixed))
+    if mixed_film(roll):
+        print("警告: 別のフィルムが混ざっている可能性があります:", ", ".join(roll.mixed) or "位相がばらばらで、コマは特定できません")
     print("逆向きと判定:", ", ".join(row["コマ"] for row, *_ in done if row["逆向き"]) or "なし")
-    summarize(done)
+    summarize(done, truth is not None)
     return done
 
 
-def summarize(done) -> None:
+def summarize(done, compared: bool) -> None:
+    """確信度ごとの枚数と、正解との差。正解と比べられないコマを、誤りなしと見間違えないように必ず知らせる"""
     count = Counter(c for *_, c in done)
     print("  ".join(f"{c.name} {count[c]}({count[c] / len(done):.0%})" for c in Confidence))
+    if not compared:
+        print("正解とは比べていません(--no-truth)")
+        return
     for group, chosen in (("HIGHとESTIMATED", (Confidence.HIGH, Confidence.ESTIMATED)), ("REVIEW", (Confidence.REVIEW,))):
-        e = [(abs(x), row["コマ"], k) for row, err, c in done if c in chosen for k, x in err.items()]
+        frames = [(row["コマ"], err) for row, err, c in done if c in chosen]
+        unknown = [name for name, err in frames if not err]
+        if unknown:
+            print(f"警告: {group}: 正解と比べられないコマ {len(unknown)}/{len(frames)}"
+                  f"(記録がないか、四辺とも読めない): {', '.join(unknown)}")
+        e = [(abs(x), name, k) for name, err in frames for k, x in err.items()]
         if not e:
             continue
         v = [x for x, *_ in e]
-        print(f"{group}: 正解のある辺 {len(v)}  差の中央値 {np.median(v):.3f}  95%点 {np.percentile(v, 95):.3f}"
+        print(f"{group}: 正解のある辺 {len(v)}/{4 * len(frames)}  差の中央値 {np.median(v):.3f}  95%点 {np.percentile(v, 95):.3f}"
               f"  最大 {max(v):.3f} mm  {LARGE}mm超 {sum(x > LARGE for x in v)}")
         for x, name, k in sorted(e, reverse=True):
             if x > LARGE:
@@ -141,7 +151,9 @@ def summarize(done) -> None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="検出した四辺を元の写真に重ねた画像と、正解との差の表を作る")
     ap.add_argument("folders", type=Path, nargs="+", help="写真のフォルダ。1つが1本のロール")
-    ap.add_argument("--truth", type=Path, help=f"annotate.py の記録(既定は、各フォルダの {TRUTH_NAME})")
+    which = ap.add_mutually_exclusive_group()
+    which.add_argument("--no-truth", action="store_true", help="正解と比べず、検出した枠を描くだけにする")
+    which.add_argument("--truth", type=Path, help=f"annotate.py の記録(既定は、各フォルダの {TRUTH_NAME})")
     ap.add_argument("--out", type=Path, help="出力先(既定は、各フォルダの「検出結果」)。中にフォルダの名前で分けて置く")
     a = ap.parse_args(argv)
     for f in a.folders:
@@ -149,6 +161,8 @@ def main(argv: list[str] | None = None) -> int:
             ap.error(f"フォルダがありません: {f}")
         if not image_files(f):
             ap.error(f"写真がありません: {f}")
+        if not a.no_truth and not (p := a.truth or f / TRUTH_NAME).is_file():
+            ap.error(f"正解の記録がありません: {p}(annotate.py で作る。枠を描くだけなら --no-truth を付ける)")
     if a.out and len({f.resolve().name for f in a.folders}) < len(a.folders):
         ap.error("--out を使うときは、同じ名前のフォルダを並べられません")
     try:
@@ -156,13 +170,13 @@ def main(argv: list[str] | None = None) -> int:
                                  initializer=cv2.setNumThreads, initargs=(1,)) as ex:
             done = []
             for f in a.folders:
-                truth = load_truth(a.truth or f / TRUTH_NAME)
+                truth = None if a.no_truth else load_truth(a.truth or f / TRUTH_NAME)
                 out = a.out / f.resolve().name if a.out else f / "検出結果"
                 done += process(f, truth, out, ex)
                 print("出力先:", out)
         if len(a.folders) > 1:
             print(f"\n■ 合計  {len(done)}コマ")
-            summarize(done)
+            summarize(done, not a.no_truth)
     except TruthError as ex:
         print(ex)
         return 1

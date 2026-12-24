@@ -1,14 +1,17 @@
 """ロール値と、置いた向きの判別(設計書4.6)。画像は使わない"""
 
+import importlib.util
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
 from film import GOOD_LATTICE, failed, solo
+from samples import REFERENCE
 
 from filmscan135.imaging import constants as C
 from filmscan135.imaging.lattice import wrap
-from filmscan135.imaging.roll import compute_roll, turned_roll
+from filmscan135.imaging.roll import compute_roll, mixed_film, turned_roll
 
 TOP, BOTTOM = 1.55, 26.35  # 180度回すと 1.82、26.62 になる
 
@@ -66,7 +69,7 @@ def test_mixed_film(n, reported):
     items = roll_of(1.0, n=10)
     items[:n] = [solo(a.frame_id, a.box0.center + 1.5, TOP, BOTTOM) for a in items[:n]]
     r = compute_roll(items)
-    assert r.mixed == reported
+    assert r.mixed == reported and mixed_film(r) == bool(reported)
     assert abs(wrap(r.phi - 1.0)) < 0.1
 
 
@@ -75,6 +78,8 @@ def test_scattered_phase_is_not_used():
     r = compute_roll(items)
     assert r.phi is None and r.n_frames == 8
     assert (r.top, r.bottom) == pytest.approx((TOP, BOTTOM))
+    # 別のフィルムを疑って知らせる。どのコマかは分からないので、名前は挙げない
+    assert mixed_film(r) and r.mixed == ()
 
 
 UNUSABLE = {
@@ -96,6 +101,7 @@ def test_unusable_frames_are_not_the_base(why):
 def test_too_few_frames():
     r = compute_roll(roll_of(1.0, n=2) + [failed("f.png")])
     assert (r.phi, r.width, r.top, r.bottom, r.n_frames) == (None, 36.9, 1.60, 26.45, 2)
+    assert not mixed_film(r)  # 基準が足りないだけなら、別のフィルムとは言わない
     # 上下辺だけは、確かなコマが3つあれば使う
     r = compute_roll(roll_of(1.0, n=2) + [solo("w.png", 3.0, TOP, BOTTOM, score=0.1)])
     assert r.phi is None and (r.top, r.bottom) == pytest.approx((TOP, BOTTOM))
@@ -109,3 +115,53 @@ def test_weak_top_and_bottom():
     r = compute_roll(items)
     assert (r.top, r.bottom) == (1.60, 26.45)
     assert abs(wrap(r.phi - 1.0)) < 0.1 and r.n_frames == 6
+
+
+# ---------------------------------------------------------------- 参照実装との比較
+
+
+@pytest.fixture(scope="module")
+def reference():
+    spec = importlib.util.spec_from_file_location("reference", REFERENCE / "参照実装.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def random_roll(seed):
+    """向き、位相のばらつき、別のフィルム、弱い縁を混ぜたロール"""
+    g = np.random.default_rng(seed)
+    n, phi = int(g.integers(3, 14)), g.uniform(0, C.PITCH)
+    spread, turned, mixed = g.choice([0.03, 0.1, 0.3, 0.6, 1.5]), g.choice([0, 0.2, 0.5, 0.6, 0.8]), g.random() < 0.3
+    top, bottom = 1.60 + g.normal(0, 0.1), 26.45 + g.normal(0, 0.1)
+    items = []
+    for i in range(n):
+        center = phi + g.integers(-2, 3) * C.PITCH + g.normal(0, spread) + (1.5 if mixed and g.random() < 0.4 else 0)
+        items.append(solo(f"{i}.png", center, top + g.normal(0, 0.04), bottom + g.normal(0, 0.04),
+                          width=36.9 + g.normal(0, 0.1), score=g.choice([0.9, 0.2], p=[0.85, 0.15]),
+                          tb_score=g.choice([0.9, 0.4], p=[0.7, 0.3]), turned=g.random() < turned))
+    return items
+
+
+def for_reference(a):
+    b = a.box0
+    e = {k: dict(pos=x.pos, tilt=x.tilt, bow=x.bow, s=x.score) for k, x in zip("LRTB", (b.left, b.right, b.top, b.bottom))}
+    return dict(path=a.frame_id, info=dict(rms=a.lattice.rms_mm, shear=a.lattice.shear_deg), e0=e,
+                c0=dict(score=a.coarse_margin, alt=0.0))
+
+
+def test_same_as_reference(reference):
+    """位相が散らばって4回で収束しないロールも含めて、参照実装と同じ値になる。
+
+    7332、10606、12080 は、基準を反転した回に中央値を求め直すかどうかで結果が変わる例
+    """
+    seen = set()
+    for seed in (*range(1500), 7332, 10606, 12080):
+        items = random_roll(seed)
+        r, v = compute_roll(items), reference.roll_values([for_reference(a) for a in items])
+        got = (r.phi, r.width, r.top, r.bottom)
+        assert got == pytest.approx((v["phi"], v["W"], v["T"], v["B"])), seed
+        names = [tuple(Path(x).stem for x in t) for t in (r.turned, r.mixed)]
+        assert names == [tuple(v["rev"]), tuple(v["mixed"])], seed
+        seen.add((r.phi is None, bool(r.turned), mixed_film(r)))
+    assert len(seen) >= 6  # この試験が、いろいろな場合を作れていること

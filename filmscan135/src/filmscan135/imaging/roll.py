@@ -42,6 +42,15 @@ def misfit(r: RollValues, center: float | None, top: float | None, bottom: float
     return total
 
 
+def mixed_film(r: RollValues) -> bool:
+    """別のフィルムが混ざっている疑い。警告を出すかどうかは、これで決める(9章)。
+
+    合わないコマが分かれば r.mixed に名前が入る。基準のコマは足りるのに位相がばらばらなとき(phi が None)は、
+    どのコマが別のフィルムか分からないので、r.mixed は空のまま
+    """
+    return bool(r.mixed) or (r.phi is None and r.n_frames >= C.ROLL_MIN)
+
+
 @dataclass(frozen=True)
 class _Sample:
     frame_id: str
@@ -90,7 +99,7 @@ def _center(samples: Sequence[_Sample], r: RollValues) -> RollValues:
 def compute_roll(items: Sequence[FrameAnalysis]) -> RollValues:
     """1つのロールの全コマから求める。手動の指定や「書き出さない」は反映しない(4.6)。
 
-    phi が None で n_frames が3以上なら、位相がそろわなかった(別のフィルムの疑い)。
+    別のフィルムの疑いは mixed_film で調べる。
     """
     samples = [_sample(a) for a in items if a.box0 is not None]
     good = [s for s in samples if s.good]
@@ -131,7 +140,7 @@ def compute_roll(items: Sequence[FrameAnalysis]) -> RollValues:
         phi=None if scattered else r.phi,
         width=float(np.median([s.width for s in good])),
         turned=tuple(s.frame_id for s, t in zip(samples, turned) if t and s.good),
-        mixed=far if len(far) >= C.MIXED_MIN or scattered else (),
+        mixed=far if len(far) >= C.MIXED_MIN and not scattered else (),
         **few,
     )
     log.info("ロール値 %s", r)
