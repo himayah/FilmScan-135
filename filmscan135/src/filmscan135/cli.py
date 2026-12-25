@@ -2,7 +2,8 @@
 
     filmscan135-cli 写真のフォルダ [--mirror] [--perforation] [--format tiff] ...
 
-1つのフォルダを1本のフィルムとして、解析・判定・書き出しを行う。手動の指定はできない。
+1つのフォルダを1本のフィルムとして、解析・判定・書き出しを行う。手動の指定はできず、画面で決めた設定
+(filmscan135.json)も使わない。
 """
 
 from __future__ import annotations
@@ -16,6 +17,8 @@ from pathlib import Path
 from threading import Event
 
 from .app.batch import ExportStatus, Frame, Workers, output_folder, plan_export
+from .app.sidecar import Sidecar
+from .app.strips import StripStore, clean_cache
 from .core.exceptions import FilmScanError
 from .core.models import Confidence, FrameSettings, RollSettings
 from .imaging.loader import list_images
@@ -81,27 +84,33 @@ def main(argv: list[str] | None = None) -> int:
 
     cancel = Event()
     previous = signal.signal(signal.SIGINT, lambda *_: cancel.set())
+    clean_cache()
+    strips = StripStore(len(photos))
     try:
-        return _run(o, photos, settings, out, cancel)
+        return _run(o, photos, settings, out, cancel, strips)
     except FilmScanError as ex:
         print(f"{ex.user_message}({ex})", file=sys.stderr)
         return 1
     finally:
+        strips.close()
         signal.signal(signal.SIGINT, previous)
 
 
-def _run(o: argparse.Namespace, photos: list[Path], settings: RollSettings, out: Path, cancel: Event) -> int:
+def _run(o: argparse.Namespace, photos: list[Path], settings: RollSettings, out: Path, cancel: Event,
+         strips: StripStore) -> int:
     start = time.perf_counter()
     with Workers(o.jobs) as workers:
         print(f"{o.folder}  {len(photos)}枚(同時に{workers.n}枚ずつ処理)")
+        if Sidecar(o.folder).exists():
+            print("画面で決めた設定(裏返し、確定、書き出さない、など)は使いません。必要なものは引数で指定してください")
         found = {}
         for a in workers.analyze(photos, cancel):
-            found[a.frame_id] = a
+            found[a.frame_id] = strips.put(a)
             _progress(f"解析しています {len(found)} / {len(photos)}", len(found) == len(photos))
         if cancel.is_set():
             print("中止しました。書き出したファイルはありません")
             return 1
-        frames, roll = _decide([found[p.name] for p in photos])
+        frames, roll = _decide([found[p.name] for p in photos], strips)
         _report(frames, roll)
         plan = plan_export(o.folder, photos, frames, settings, include_unreviewed=o.include_unreviewed)
         results = []
@@ -127,11 +136,11 @@ def _run(o: argparse.Namespace, photos: list[Path], settings: RollSettings, out:
     return 1 if plan.no_frame or count[ExportStatus.FAILED] or count[ExportStatus.CANCELLED] else 0
 
 
-def _decide(items):
+def _decide(items, strips: StripStore):
     roll = compute_roll(items)
     frames = []
     for a in items:
-        d = decide(a, roll, FrameSettings())
+        d = decide(strips.load(a), roll, FrameSettings())
         frames.append(Frame(a, d, d))
     return frames, roll
 

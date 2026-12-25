@@ -24,7 +24,9 @@ log = logging.getLogger(__name__)
 
 NAME = "filmscan135.json"
 APP = "filmscan135"
-VERSION = 2  # 検出の方式を変えたら上げ、前の版の、辺を動かしたコマの approved を外して読む。1 は使われなかった旧設計
+# 検出の方式を変えたら上げる。そのときは必ず、前の版を読む処理(辺を動かしたコマの approved を外す)を _parse に足すこと。
+# 足さないと、前の版の設定がすべて「壊れている」扱いになる。1 は使われなかった旧設計なので読まない
+VERSION = 2
 
 # 手で指定できる範囲(GUI設計書5.2、5.3)
 GAMMA, BLACK, WHITE = (0.6, 2.4), (-0.2, 0.4), (-0.2, 0.6)
@@ -68,6 +70,9 @@ class Sidecar:
         key = hashlib.sha256(self.folder.lower().encode("utf-8", _ERRORS)).hexdigest()[:16]
         self.spare = local_data() / "sidecars" / f"{key}.json"
 
+    def exists(self) -> bool:
+        return self.path.exists() or self.spare.exists()
+
     def load(self) -> Loaded:
         """両方の場所を調べ、保存した日時の新しい方を使う"""
         found, kept, can_save, too_new = [], [], True, False
@@ -99,7 +104,7 @@ class Sidecar:
         return Loaded(roll, items, can_save, kept=tuple(kept), move=self.spare.exists())
 
     def save(self, roll: RollSettings, items: dict[str, Item]) -> Path:
-        """保存した場所を返す。どちらの場所にも書けなければ SettingsSaveError。範囲の外の値があれば ValueError"""
+        """保存した場所を返す。どちらの場所にも書けないか、読み直せない値があれば SettingsSaveError"""
         data = {
             "schema_version": VERSION,
             "app": APP,
@@ -109,6 +114,9 @@ class Sidecar:
         }
         try:
             _write(self.path, data)
+        except (TypeError, ValueError) as ex:
+            log.error("設定に、読み直せない値がある: %s", ex)
+            raise SettingsSaveError(f"読み直せない値がある: {ex}") from ex
         except OSError as ex:
             log.warning("写真のフォルダに設定を保存できないので、予備の場所に保存する: %s", ex)
             try:
@@ -122,6 +130,11 @@ class Sidecar:
         except OSError as ex:  # 日時が古いので、次に読むときは使われない
             log.warning("予備の設定を消せない: %s", ex)
         return self.path
+
+
+def check_roll(r: RollSettings) -> None:
+    """保存して読み直せる値か。違えば ValueError"""
+    _parse_roll(_roll_json(r))
 
 
 def _set_aside(path: Path) -> Path | None:

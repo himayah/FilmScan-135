@@ -9,11 +9,11 @@ def one(value, name="a", key="x"):
 
 def test_undo_and_redo():
     h = History()
-    assert not h.can_undo and not h.can_redo and h.undo() == h.redo() == {}
+    assert h.next_undo == h.next_redo == h.undo() == h.redo() == {}
     h.push(one(0), one(1))
     h.push(one(1), one(2))
-    assert [h.undo(), h.undo(), h.undo()] == [one(1), one(0), {}]
-    assert h.can_redo and not h.can_undo
+    assert h.next_undo == one(1) and [h.undo(), h.undo(), h.undo()] == [one(1), one(0), {}]
+    assert h.next_redo == one(1) and h.next_undo == {}
     assert [h.redo(), h.redo(), h.redo()] == [one(1), one(2), {}]
 
 
@@ -22,7 +22,7 @@ def test_new_step_discards_redo():
     h.push(one(0), one(1))
     h.undo()
     h.push(one(0), one(5))
-    assert not h.can_redo and h.undo() == one(0)
+    assert h.next_redo == {} and h.undo() == one(0)
 
 
 def test_limit():
@@ -30,7 +30,7 @@ def test_limit():
     for i in range(LIMIT + 5):
         h.push(one(i), one(i + 1))
     steps = []
-    while h.can_undo:
+    while h.next_undo:
         steps.append(h.undo())
     assert LIMIT == 100 and len(steps) == 100 and steps[-1] == one(5)
 

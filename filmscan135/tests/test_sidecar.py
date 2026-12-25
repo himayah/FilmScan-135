@@ -54,15 +54,15 @@ def test_defaults_are_not_written(folder):
 
 
 def test_example_in_the_design(folder):
-    write(folder / "filmscan135.json",
-          roll_settings={"mirror": True, "include_perforation": True, "output_format": "jpeg"},
-          frames={"IMG_0516.HEIC": {"source": {"bytes": 1048576, "size": [4032, 3024]},
-                                    "center_px": [1741.9, 1464.5], "approved": True},
-                  "IMG_0472.HEIC": {"source": {"bytes": 1048576, "size": [4032, 3024]}, "quarter_turns": 3}})
+    """設計書8.1の例を、そのまま読む"""
+    text = next((Path(__file__).parents[2]).glob("アプリ設計書_opus.md")).read_text("utf8")
+    text = text[text.index("## 8.1"):]
+    (folder / "filmscan135.json").write_text(text.split("```json")[1].split("```")[0], "utf8")
     got = Sidecar(folder).load()
-    assert got.roll == RollSettings(mirror=True, include_perforation=True)
-    assert got.items["IMG_0516.HEIC"] == Item(FrameSettings(center_px=(1741.9, 1464.5), approved=True), SOURCE)
-    assert got.items["IMG_0472.HEIC"].settings.quarter_turns == 3
+    assert got.can_save and got.kept == () and got.roll == RollSettings(mirror=True, include_perforation=True)
+    s = got.items["IMG_0516.HEIC"].settings
+    assert s.center_px == (1741.9, 1464.5) and s.approved and len(s.approved_edges_px) == 4
+    assert got.items["IMG_0472.HEIC"] == Item(FrameSettings(quarter_turns=3), SOURCE)
 
 
 def test_bom_and_unknown_items_are_accepted(folder, caplog):
@@ -196,6 +196,6 @@ def test_values_that_could_not_be_read_back_are_not_written(folder):
     s.save(ROLL, ITEMS)
     for roll, item in ((RollSettings(jpeg_quality=100), {}), (ROLL, {"a": Item(FrameSettings(quarter_turns=5))}),
                        (ROLL, {"a": Item(FrameSettings(center_px=(float("nan"), 0)))})):
-        with pytest.raises(ValueError):
+        with pytest.raises(SettingsSaveError):
             s.save(roll, item)
     assert Sidecar(folder).load().items == ITEMS

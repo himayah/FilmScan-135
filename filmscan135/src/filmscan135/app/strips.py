@@ -77,7 +77,12 @@ def _remove(path: Path) -> None:
 def clean_cache() -> None:
     """動いていないアプリが残した帯を消す。起動時に1回呼ぶ"""
     root = local_data() / "cache"
-    for p in root.iterdir() if root.is_dir() else ():
+    try:
+        found = list(root.iterdir()) if root.is_dir() else []
+    except OSError as ex:  # 片付けられないだけで、起動を止めない
+        log.warning("一時フォルダを調べられない: %s", ex)
+        return
+    for p in found:
         m = re.fullmatch(r"(\d+)_\d+", p.name)
         if m and not _is_running(int(m[1])):
             log.info("前回の一時ファイルを消す: %s", p)

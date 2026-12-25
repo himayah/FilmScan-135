@@ -85,6 +85,16 @@ def test_photo_without_a_date(tmp_path):
     assert taken_at(p) is None  # 日時が読めないだけで、書き出しを止めない
 
 
+def test_date_with_padding(tmp_path):
+    """文字列の終わりの0や空白が付いた日時。そのまま写さない"""
+    for value, wanted in ((TAKEN + " ", TAKEN), ("    ", None)):
+        ex = Image.Exif()
+        ex.get_ifd(0x8769)[0x9003] = value
+        p = tmp_path / "a.jpg"
+        Image.new("L", (8, 8)).save(p, exif=ex)
+        assert taken_at(p) == wanted
+
+
 def test_conflicts(src):
     dst = src.parent / "a_positive.jpg"
     dst.write_bytes(b"old")

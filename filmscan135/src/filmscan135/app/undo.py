@@ -27,12 +27,13 @@ class History:
         self._merge = False  # 直前の操作に続けてよい
 
     @property
-    def can_undo(self) -> bool:
-        return bool(self._undo)
+    def next_undo(self) -> Values:
+        """undo が返す値。なければ空"""
+        return self._undo[-1].before if self._undo else {}
 
     @property
-    def can_redo(self) -> bool:
-        return bool(self._redo)
+    def next_redo(self) -> Values:
+        return self._redo[-1].after if self._redo else {}
 
     def push(self, before: Values, after: Values, gesture: object = None) -> None:
         """1手を加える。gesture が直前の手と同じなら、1回のドラッグの続きとして1手にまとめる"""

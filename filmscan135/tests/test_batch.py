@@ -1,5 +1,6 @@
 """並列数、書き出すコマの選び方、子プロセス、CLI(設計書6章、8.2、11.1)"""
 
+import shutil
 import signal
 from dataclasses import replace
 from pathlib import Path
@@ -13,6 +14,7 @@ from PIL import Image
 from synth import Scene
 
 from filmscan135 import cli
+from filmscan135.app import batch, strips
 from filmscan135.app.batch import (
     ExportStatus,
     Frame,
@@ -24,8 +26,20 @@ from filmscan135.app.batch import (
     worker_count,
 )
 from filmscan135.core.exceptions import WorkerError
-from filmscan135.core.models import Confidence, EdgeCurve, EdgeSource, FrameBox, FrameDecision, FrameSettings, RollSettings
+from filmscan135.app.strips import StripStore
+from filmscan135.core.models import (
+    Confidence,
+    EdgeCurve,
+    EdgeSource,
+    FrameBox,
+    FrameDecision,
+    FrameSettings,
+    RollSettings,
+    RollValues,
+)
 from filmscan135.imaging.loader import list_images
+
+pytestmark = pytest.mark.usefixtures("local_data")
 
 
 def test_worker_count():
@@ -126,7 +140,7 @@ def workers():
 
 def _jobs(workers, folder, out):
     photos = list_images(folder)[:3]
-    frames, _ = cli._decide(sorted(workers.analyze(photos), key=lambda a: a.frame_id))
+    frames, _ = cli._decide(sorted(workers.analyze(photos), key=lambda a: a.frame_id), StripStore(0))
     r = RollSettings(output_dir=out)
     return plan_export(folder, photos, frames, r, include_unreviewed=True).jobs, r
 
@@ -141,6 +155,14 @@ def test_export_and_failures(workers, roll_folder, tmp_path):
     assert got["IMG_1.png"].path == jobs[0].dst and jobs[0].dst.is_file()
     r.on_conflict = "skip"
     assert {x.status for x in workers.export(jobs, r)} == {ExportStatus.SKIPPED}
+
+
+def test_unexpected_error_does_not_stop_the_others(workers, roll_folder, tmp_path):
+    jobs, r = _jobs(workers, roll_folder, tmp_path / "out")
+    jobs[1] = replace(jobs[1], tone=None)  # 子プロセスの中で AttributeError になる
+    got = {x.frame_id: x for x in workers.export(jobs, r)}
+    assert [got[f"IMG_{i}.png"].status for i in (1, 2, 3)] == [ExportStatus.SAVED, ExportStatus.FAILED, ExportStatus.SAVED]
+    assert got["IMG_2.png"].error == "処理できませんでした" and "AttributeError" in got["IMG_2.png"].detail
 
 
 def test_cancel(workers, roll_folder, tmp_path):
@@ -160,12 +182,42 @@ def test_cancel(workers, roll_folder, tmp_path):
     assert saved == {p.name for p in (tmp_path / "out").iterdir()}  # 中止したファイルや、書きかけは残らない
 
 
+def test_nothing_starts_after_the_cancel(tmp_path, monkeypatch):
+    """中止の後で子プロセスに届いたコマは、読み込みも描画もしない"""
+    stop = Event()
+    stop.set()
+    monkeypatch.setattr(batch, "_stop", stop)
+    for name in ("render_export", "render_quad", "destination"):
+        monkeypatch.setattr(batch, name, lambda *_: pytest.fail("始めてしまった"))
+    monkeypatch.setattr(batch.pipeline, "analyze", lambda *_: pytest.fail("始めてしまった"))
+    f = frame("a.png", Confidence.HIGH)
+    job = plan_export(tmp_path, [Path("a.png")], [f], RollSettings(), include_unreviewed=False).jobs[0]
+    assert batch._export((job, RollSettings())) is None and batch._analyze(Path("a.png")) is None
+
+
 def test_abandoned_loop(workers, roll_folder):
     """途中で受け取るのをやめても、次の処理に影響しない"""
     photos = list_images(roll_folder)
     for _ in workers.analyze(photos):
         break
     assert len(list(workers.analyze(photos))) == len(photos)
+
+
+def test_abandoned_export_writes_no_more(workers, roll_folder, tmp_path):
+    jobs, r = _jobs(workers, roll_folder, tmp_path / "out")
+    for _ in workers.export(jobs * 6, r):
+        break
+    list(workers.analyze(list_images(roll_folder)))  # 残っていれば、これより先に書き出される
+    assert len(list((tmp_path / "out").iterdir())) <= 1 + 2 * workers.n
+
+
+def _signal(_):
+    return signal.getsignal(signal.SIGINT) == signal.SIG_IGN
+
+
+def test_workers_ignore_ctrl_c(workers):
+    """Ctrl+C は親だけが受ける。子が受けると、書きかけのファイルを片付けずに終わる"""
+    assert [x for _, x in workers._run(_signal, [1, 2], None)] == [True, True]
 
 
 def _die(_):
@@ -200,6 +252,52 @@ def test_cli(roll_folder, tmp_path, capsys):
     rows = [np.abs(0.9 * b[i:i + 200] + 0.1 - mid).mean() for i in range(b.shape[0] // 2 - 110, b.shape[0] // 2 - 90)]
     assert min(rows) < 0.02
     assert {p.name: p.read_bytes() for p in roll_folder.iterdir()} == before  # 元の写真は変えない
+
+
+def test_cli_exit_code(roll_folder, tmp_path, capsys):
+    """失敗したコマがあれば1、すべて書き出せれば0"""
+    folder, out = tmp_path / "写真", tmp_path / "out"
+    folder.mkdir()
+    for p in list_images(roll_folder)[:3]:
+        shutil.copy(p, folder)
+    args = [str(folder), "--out", str(out), "--jobs", "3", "--on-conflict", "overwrite"]
+    (out / "IMG_2_positive.jpg").mkdir(parents=True)  # 同じ名前のフォルダがあり、書けない
+    assert cli.main(args) == 1
+    text = capsys.readouterr().out
+    assert "書き出し 2枚" in text and "失敗 IMG_2.png: 書き出し先に保存できませんでした" in text
+    assert "画面で決めた設定" not in text
+    (out / "IMG_2_positive.jpg").rmdir()
+    (folder / "filmscan135.json").write_text("{", "utf8")  # 画面で決めた設定は使わない。黙って無視もしない
+    assert cli.main(args) == 0
+    assert "画面で決めた設定" in capsys.readouterr().out
+    assert (folder / "filmscan135.json").read_text("utf8") == "{"
+
+
+def test_cli_with_many_frames(roll_folder, tmp_path, monkeypatch, local_data):
+    """コマが多いと、帯を一時フォルダに置く。結果は同じで、終わったら消える"""
+    plain, filed = tmp_path / "a", tmp_path / "b"
+    assert cli.main([str(roll_folder), "--out", str(plain), "--jobs", "2"]) == 1
+    seen = []
+    real = cli._report
+    monkeypatch.setattr(strips, "IN_MEMORY", 4)
+    monkeypatch.setattr(cli, "_report", lambda frames, roll: (
+        seen.extend((local_data / "cache").rglob("*.npy")), real(frames, roll),
+        seen.append(all(f.analysis.strip is None for f in frames))))
+    assert cli.main([str(roll_folder), "--out", str(filed), "--jobs", "2"]) == 1
+    assert len(seen) == 5 and seen[-1] and list((local_data / "cache").iterdir()) == []
+    assert {p.name: p.read_bytes() for p in plain.iterdir()} == {p.name: p.read_bytes() for p in filed.iterdir()}
+
+
+@pytest.mark.parametrize("roll, text", [
+    (RollValues(1.0, 36.9, 1.6, 26.45, 8), None),
+    (RollValues(1.0, 36.9, 1.6, 26.45, 8, mixed=("b.png", "c.png")), "別のフィルムが混ざっている可能性があります: b.png, c.png\n"),
+    (RollValues(None, 36.9, 1.6, 26.45, 8), "別のフィルムが混ざっている可能性があります\n"),
+    (RollValues(None, 36.9, 1.6, 26.45, 2), "ロールの基準を求められませんでした"),
+])
+def test_cli_warnings_about_the_roll(capsys, roll, text):
+    cli._report([frame("a.png", Confidence.HIGH)], roll)
+    out = capsys.readouterr().out
+    assert text in out if text else "可能性" not in out and "ロールの基準" not in out
 
 
 def test_ctrl_c(roll_folder, tmp_path, capsys, monkeypatch):

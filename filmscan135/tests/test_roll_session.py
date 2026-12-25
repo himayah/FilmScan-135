@@ -169,6 +169,42 @@ def test_stop_and_resume(folder, analyses):
     assert s.analyzing
 
 
+def test_result_after_the_end_is_not_lost(folder, analyses):
+    """中止して計算を始めた後に届いた結果は受け取らず、未解析として数える。再開すれば解析される"""
+    s = RollSession(folder)
+    s.start_analysis()
+    for n in NAMES[:-2]:
+        s.add_analysis(s.number, analyses[n])
+    job = s.settle_job()
+    assert not s.add_analysis(s.number, analyses[HIGH3])
+    s.finish_analysis(job, job.run())
+    assert s.not_analyzed == [HIGH3, BAD] == [n for n in NAMES if s.category(n) is Category.NOT_ANALYZED]
+    analyze(s, analyses)
+    assert s.not_analyzed == [] and s.category(HIGH3) is Category.AUTO
+
+
+def test_photo_not_analyzed_keeps_its_settings(s, folder, analyses):
+    settings, _ = moved_and_approved(s, folder)
+    t = analyze(RollSession(folder), analyses, [HIGH1, HIGH2, HIGH3])
+    assert not t.reset(WEAK) and not t.approve(WEAK) and not t.step(WEAK, 1)
+    assert t.settings(WEAK) == settings and not t.needs_save
+
+
+def test_undo_during_the_analysis(s):
+    """解析中に戻せるのは、解析中でも変えられる項目だけ"""
+    s.rotate([HIGH1], 1)
+    s.set_exclude([HIGH1], True)
+    s.start_analysis()
+    assert s.can_undo and s.undo() == [HIGH1] and s.can_redo and s.redo() == [HIGH1]
+    s.undo()
+    assert not s.can_undo and s.undo() == [] and s.turns(HIGH1) == 1
+    job = s.settle_job()
+    s.finish_analysis(job, job.run())
+    assert s.undo() == [HIGH1] and s.can_redo
+    s.start_analysis()
+    assert not s.can_redo and s.redo() == [] and s.turns(HIGH1) == 0
+
+
 def test_nothing_analyzed(folder, analyses):
     s = analyze(RollSession(folder), analyses, [])
     assert s.ready and set(map(s.category, NAMES)) == {Category.NOT_ANALYZED}
@@ -187,7 +223,62 @@ def test_one_failure_does_not_stop_the_others(folder, analyses, monkeypatch, cap
     s = opened(folder, analyses)
     assert s.frame(HIGH2).auto.confidence is Confidence.FAILED and s.category(HIGH1) is Category.AUTO
     assert "計算の失敗" in caplog.text
+    assert s.jobs(HIGH2) == [] and not s.move(HIGH2, 5) and not s.step(HIGH2, 1)
     assert not s.can_approve(HIGH2) and s.set_quad(HIGH2, QUAD) and s.approve(HIGH2)
+
+
+def fail_for(monkeypatch, when):
+    real = roll_session.decide
+
+    def decide(a, roll, settings):
+        if when(a, settings):
+            raise MemoryError("一時的な失敗")
+        return real(a, roll, settings)
+
+    monkeypatch.setattr(roll_session, "decide", decide)
+
+
+def moved_and_approved(s, folder):
+    s.step(WEAK, 1)
+    compute(s)
+    s.approve(WEAK)
+    s.save()
+    return s.settings(WEAK), (folder / "filmscan135.json").read_bytes()
+
+
+@pytest.mark.parametrize("manual", [True, False])
+def test_temporary_failure_keeps_the_approval(s, folder, analyses, monkeypatch, manual):
+    """判定の計算が一時的に失敗しても、確定は消えない。ただし、確かめられない間は要確認として扱う"""
+    settings, saved = moved_and_approved(s, folder)
+    with monkeypatch.context() as m:
+        fail_for(m, lambda a, x: a.frame_id == WEAK and (x.center_px is not None) == manual)
+        t = opened(folder, analyses)
+        compute(t)  # 手動の位置なら、もう一度試す。それも失敗する
+        assert t.can_export and t.settings(WEAK) == settings and not t.needs_save and t.unapproved == []
+        assert t.category(WEAK) is Category.REVIEW and t.next_review(HIGH1) == WEAK and not t.can_approve(WEAK)
+        assert t.box(WEAK) is None and WEAK in t.export_plan(include_unreviewed=True).no_frame
+        t.save()
+    assert (folder / "filmscan135.json").read_bytes() == saved
+    if manual:  # コマを開き直すと、もう一度計算する
+        job = t.jobs(WEAK)[0]
+        assert job.center == settings.center_px and t.finish_decision(job, job.run())
+    else:
+        t.reanalyze()
+        analyze(t, analyses)
+    assert t.category(WEAK) is Category.APPROVED and t.box(WEAK) == s.box(WEAK)
+
+
+def test_failed_position_is_tried_again(s, monkeypatch):
+    with monkeypatch.context() as m:
+        fail_for(m, lambda a, x: x.center_px is not None)
+        s.step(HIGH1, 1)
+        compute(s)
+        assert not s.pending_jobs() and s.box(HIGH1) is None and not s.can_approve(HIGH1)
+        other = s.jobs(HIGH1)[1]
+        assert s.finish_decision(other, other.run()) and s.box(HIGH1) is None
+    s.set_tone([HIGH1], ToneSettings(1.5))
+    compute(s)
+    assert s.box(HIGH1) is not None and s.can_approve(HIGH1)
 
 
 def test_strips_in_files(folder, analyses, monkeypatch, local_data):
@@ -355,7 +446,12 @@ def test_roll_settings_are_not_in_the_history(s, folder):
     assert not s.can_undo and s.settings(WEAK) == FrameSettings()
     with pytest.raises(ValueError):
         s.set_roll(output_dir=folder)
+    for bad in (dict(jpeg_quality=100), dict(output_format="png"), dict(on_conflict="?"), dict(tiff_bit_depth=12)):
+        with pytest.raises(ValueError):
+            s.set_roll(**bad)
     assert s.roll_settings == RollSettings(True, True)
+    s.save()
+    assert not s.needs_save
 
 
 # ---------------------------------------------------------------- 位置と再判定
@@ -610,7 +706,8 @@ def test_approval_is_dropped_when_the_frame_moved(s, folder, analyses, monkeypat
     assert (t.settings(GUESS).approved_edges_px is None) is not kept
 
 
-def test_approval_without_a_frame_is_dropped(s, folder, analyses):
+def test_approval_without_a_frame(s, folder, analyses):
+    """枠を確かめられないコマは要確認にし、設定は残す。四隅で確定したコマに枠が見つかったら、確定を外す"""
     s.approve(WEAK)
     s.set_quad(NOHOLE, QUAD)
     s.approve(NOHOLE)
@@ -618,7 +715,12 @@ def test_approval_without_a_frame_is_dropped(s, folder, analyses):
     t = opened(folder, analyses | {WEAK: analyses[NOHOLE], NOHOLE: analyses[HIGH1]} | {
         WEAK: replace(analyses[NOHOLE], frame_id=WEAK, size=(3000, 1500)),
         NOHOLE: replace(analyses[HIGH1], frame_id=NOHOLE, size=(800, 600))})
-    assert t.unapproved == [WEAK, NOHOLE] and t.replaced == []
+    assert t.unapproved == [NOHOLE] and t.replaced == []
+    assert t.settings(WEAK) == s.settings(WEAK) and t.category(WEAK) is Category.REVIEW
+    assert t.frame(NOHOLE).settings.quad_px is None and t.settings(NOHOLE).quad_px == QUAD
+    assert t.export_plan(include_unreviewed=False).no_frame == [WEAK, BAD]
+    t.set_quad(WEAK, QUAD)
+    assert not t.settings(WEAK).approved and t.approve(WEAK) and t.category(WEAK) is Category.APPROVED
 
 
 def test_automatic_changes_do_not_come_back_by_undo(s, folder, analyses, monkeypatch):
@@ -672,11 +774,12 @@ def test_unreadable_photo_keeps_its_settings(s, folder, analyses):
     weak, _ = prepared(s)
     (folder / WEAK).write_bytes(b"broken")
     t = opened(folder, analyses | {WEAK: replace(analyses[BAD], frame_id=WEAK)})
-    assert t.replaced == [] and t.settings(WEAK).center_px == weak.center_px
+    assert t.replaced == [] and t.settings(WEAK) == weak and t.category(WEAK) is Category.REVIEW
+    t.set_exclude([HIGH1], True)
     t.save()
     (folder / WEAK).write_bytes(b"photo")
     t = opened(folder, analyses)
-    assert t.replaced == [] and t.settings(WEAK).center_px == weak.center_px
+    assert t.replaced == [] and t.settings(WEAK) == weak and t.category(WEAK) is Category.APPROVED
 
 
 def test_settings_changed_before_the_photo_is_checked(s, folder, analyses):

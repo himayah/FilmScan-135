@@ -88,7 +88,7 @@ def test_preview_matches_export(rendered):
     assert all(max(v) < 3.5 for v in over.values())
 
 
-def test_cli_with_heic(tmp_path):
+def test_cli_with_heic(tmp_path, local_data):
     source = sorted((samples.sample_folder() / "fs003").glob("*.HEIC"))[5:8]
     for p in source:
         shutil.copy(p, tmp_path)
