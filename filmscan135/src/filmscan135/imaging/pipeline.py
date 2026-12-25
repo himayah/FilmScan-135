@@ -126,7 +126,7 @@ def decide(a: FrameAnalysis, roll: RollValues, s: FrameSettings) -> FrameDecisio
     if review:
         conf = Confidence.REVIEW
 
-    box = _offset(FrameBox(left, right, top, bottom), s.edge_offset_mm)
+    box = move_edges(FrameBox(left, right, top, bottom), s.edge_offset_mm)
     d = FrameDecision(box, conf, (*reasons, *review), turned)
     _log_decision(a, d, c, near)
     return d
@@ -193,8 +193,8 @@ def _settle_tb(e: EdgeCurve, roll_pos: float, is_top: bool) -> EdgeCurve:
     return e
 
 
-def _offset(box: FrameBox, offsets: dict[str, float]) -> FrameBox:
-    """手で動かした辺。検出した位置への加算"""
+def move_edges(box: FrameBox, offsets: dict[str, float]) -> FrameBox:
+    """手で動かした辺(edge_offset_mm)。検出した位置への加算なので、decide をやり直さずに反映できる"""
     names = {"L": "left", "R": "right", "T": "top", "B": "bottom"}
     moved = {}
     for key, mm in offsets.items():

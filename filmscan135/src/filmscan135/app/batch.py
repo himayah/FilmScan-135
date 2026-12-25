@@ -136,6 +136,15 @@ class Frame:
         """要確認(四隅を指定したコマを含む)で、利用者がまだ確定していない"""
         return self.auto.confidence in (Confidence.REVIEW, Confidence.FAILED) and not self.settings.approved
 
+    @property
+    def turns(self) -> int:
+        """回転。手で決めた回数、なければ自動(4.10)"""
+        return total_turns(self.settings, self.auto)
+
+
+def total_turns(s: FrameSettings, auto: FrameDecision | None) -> int:
+    return auto_turns(auto) if s.quarter_turns is None else s.quarter_turns
+
 
 @dataclass(frozen=True, eq=False)
 class ExportPlan:
@@ -187,8 +196,7 @@ def plan_export(folder: Path, photos: Sequence[Path], frames: Sequence[Frame], r
             plan.unreviewed.append(name)
             if not include_unreviewed:
                 continue
-        turns = auto_turns(f.auto) if s.quarter_turns is None else s.quarter_turns
-        plan.jobs.append(ExportJob(replace(f.analysis, strip=None), f.decision.box, s.quad_px, s.tone, turns,
+        plan.jobs.append(ExportJob(replace(f.analysis, strip=None), f.decision.box, s.quad_px, s.tone, f.turns,
                                    out / names[name]))
     return plan
 

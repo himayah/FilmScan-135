@@ -23,5 +23,9 @@ class SaveError(FilmScanError):
     user_message = "書き出し先に保存できませんでした"
 
 
+class SettingsSaveError(FilmScanError):
+    user_message = "設定を保存できませんでした"
+
+
 class WorkerError(FilmScanError):
     user_message = "処理が途中で止まりました。メモリが足りない可能性があります"
