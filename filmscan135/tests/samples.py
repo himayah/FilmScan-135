@@ -83,7 +83,8 @@ class Samples:
         if "PYTEST_XDIST_WORKER" in os.environ:
             root = root.parent  # ワーカーに共通の場所
         self.work = root / "first"
-        paths = sorted(sample_folder().rglob("*.HEIC"))
+        known = expected()  # 期待値のない写真(検証用に後から加えたフィルム)は読まない
+        paths = sorted(p for p in sample_folder().rglob("*.HEIC") if p.stem in known)
         done = _once(self.work, lambda: list(ex.map(_first, [(p, self.work) for p in paths])))
         self.frames: dict[str, FrameAnalysis] = {a.path.stem: a for a in done}  # strip は None
         self.rolls_of: dict[str, list[str]] = defaultdict(list)
