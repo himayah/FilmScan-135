@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import cv2
@@ -79,10 +80,12 @@ def _along_bow(votes: np.ndarray, shifts: np.ndarray) -> np.ndarray:
 
 
 def coarse(strip: np.ndarray, u0: float, u1: float, phis: list[float] | None = None,
-           near: float | None = None, widths: tuple[float, float] = C.COARSE_WIDTHS) -> Coarse:
+           near: float | None = None, widths: tuple[float, float] = C.COARSE_WIDTHS,
+           allowed: Callable[[np.ndarray], np.ndarray] | None = None) -> Coarse:
     """36mm枠の左右の縁と、38mm離れた隣のコマの縁を同時に照合する。
 
-    phis: 許す位相の一覧(空なら制限しない)。near: 手動の中心。あれば位相は見ない。widths: コマ長の範囲
+    phis: 許す位相の一覧(空なら制限しない)。near: 手動の中心。あれば位相は見ない。widths: コマ長の範囲。
+    allowed: 中心の一覧から、許すものを選ぶ関数。1つも許されなければ、margin は -inf
     """
     s = C.COARSE_PPM
     half = cv2.resize(strip, None, fx=s / _S, fy=s / _S, interpolation=cv2.INTER_AREA)
@@ -114,9 +117,12 @@ def coarse(strip: np.ndarray, u0: float, u1: float, phis: list[float] | None = N
         best[np.abs(centers - near) >= C.PHASE_TOL] = -np.inf
     elif phis:
         best[np.min([np.abs(wrap(centers - p)) for p in phis], 0) >= C.PHASE_TOL] = -np.inf
+    if allowed is not None:
+        best[~allowed(centers)] = -np.inf
     i = int(np.argmax(best))
     other = best[np.abs(centers - centers[i]) > C.COARSE_ALT].max()
-    return Coarse(float(centers[i]), float(width[i]), float(best[i] - other), widths)
+    margin = float(best[i] - other) if np.isfinite(best[i]) else -np.inf
+    return Coarse(float(centers[i]), float(width[i]), margin, widths)
 
 
 # ---------------------------------------------------------------- 精密化

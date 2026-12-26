@@ -107,6 +107,7 @@ class FrameAnalysis:
     box0: FrameBox | None  # 単独判定
     error: str | None = None  # 画面に出す文言。詳しい理由はログに残す
     film: tuple[float, float] = (-np.inf, np.inf)  # フィルムのある長手方向の範囲。±inf=その側に切り口が写っていない
+    gaps: tuple[float, ...] = ()  # 隣のコマとの間の幅。両側の縁がはっきり測れた所だけ
 
 
 @dataclass(frozen=True)
@@ -118,6 +119,9 @@ class RollValues:
     n_frames: int  # 多い方の向きに置いたコマの値
     turned: tuple[str, ...] = ()  # 180度回して置かれた基準コマ。空なら逆向きは考えない
     mixed: tuple[str, ...] = ()  # 別のフィルムの疑いがあるコマ。警告の要否は roll.mixed_film で決める
+    width_sd: float = 0.05  # 基準コマのコマ長のばらつき。片側の縁を推定するときの重みに使う
+    phase_sd: float = 0.05  # 同じく、位相のばらつき
+    gap: float | None = None  # コマとコマの間の幅。None=標本が足りない、またはコマ送りが不規則
 
 
 @dataclass(frozen=True, eq=False)

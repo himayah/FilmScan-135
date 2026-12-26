@@ -11,6 +11,7 @@ from filmscan135.core.models import EdgeCurve, EdgeSource, FilmMap, FrameAnalysi
 from filmscan135.imaging import constants as C
 from filmscan135.imaging.film_end import cover_film_ends
 from filmscan135.imaging.frame_finder import coarse, refine_lr, refine_tb
+from filmscan135.imaging.gap import gap_widths
 from filmscan135.imaging.lattice import film_to_px, wrap
 from filmscan135.imaging.strip import V0, V1
 
@@ -31,6 +32,7 @@ class Film:
     tb_step: float = 1.0
     neighbors: bool = True  # 前後のコマが写っている
     density: float = 0.12  # 像と未露光部の差(自然対数)。0.12 を超えると、縁の得点が頭打ちになる
+    wave: float = 0.0  # 斜めの濃淡の振れ幅(density に対する比)。一様な像では、間とほかの所の区別がつかない
     clear: tuple[tuple[float, float], ...] = ()  # 像の中の、未露光と同じ明るさの帯(u の範囲)
     halation: float = 0.0  # 送り穴の横だけ、像の縁が明るくにじむ量
     light: float | None = None  # 透過光と未露光部の差。指定すると、送り穴と切り口の外が明るくなる
@@ -58,7 +60,8 @@ def ln_strip(f: Film) -> np.ndarray:
         along[(u > a) & (u < b)] = 0
     across = _ramp(v - f.top, f.tb_step) * _ramp(f.bottom - v, f.tb_step)
     noise = np.random.default_rng(0).normal(0, 0.01, (len(v), len(u)))
-    picture = f.density * across[:, None] * along
+    tone = 1 + f.wave * np.sin(2 * np.pi * (u / 2 + v[:, None] / 5))
+    picture = f.density * tone * across[:, None] * along
     if f.halation:  # 送り穴の横では、縁の内側0.2mmまで光がにじんで像が隠れる
         blurred = (np.abs(v - f.top) < 0.2) | (np.abs(v - f.bottom) < 0.2)
         picture[blurred[:, None] & (np.abs(wrap(u)) < 1.25)] = -f.halation
@@ -86,8 +89,10 @@ def analysis(f: Film, name: str = "a.png", lattice: LatticeInfo = GOOD_LATTICE) 
     c = coarse(strip, *f.u)
     left, right = refine_lr(strip, f.u[0], c.center, c.width)
     top, bottom = refine_tb(strip, f.u[0], left.mid, right.mid, C.FRAME_TOP, C.FRAME_BOTTOM, C.TB_RANGE_SOLO)
+    seen = max(f.u[0], film[0]), min(f.u[1], film[1])
     return FrameAnalysis(name, Path(name), (3000, 1500), film_map(), lattice, *f.u, f.u, strip.astype(np.float16),
-                         c.center, c.margin, FrameBox(left, right, top, bottom), film=film)
+                         c.center, c.margin, FrameBox(left, right, top, bottom), film=film,
+                         gaps=gap_widths(strip, f.u[0], seen, left, right))
 
 
 def solo(name: str, center: float, top: float = 1.60, bottom: float = 26.45, width: float = 36.9,

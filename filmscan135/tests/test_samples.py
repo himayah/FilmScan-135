@@ -130,7 +130,7 @@ def test_judgement_matches_reference(manual, expected):
 
 
 def test_counts_and_turned_frames(auto, data):
-    assert Counter(d.confidence for d in auto.values()) == {HIGH: 51, ESTIMATED: 6, REVIEW: 19}
+    assert Counter(d.confidence for d in auto.values()) == {HIGH: 51, ESTIMATED: 8, REVIEW: 17}
     assert {n for n, d in auto.items() if d.turned} == TURNED
     assert auto["IMG_0516"].confidence is REVIEW
     assert not any(mixed_film(r) for r in data.rolls.values())

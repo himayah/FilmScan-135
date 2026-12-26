@@ -10,6 +10,7 @@ import numpy as np
 
 from ..core.models import EdgeCurve, FrameAnalysis, LatticeInfo, RollValues
 from . import constants as C
+from .gap import roll_gap
 from .lattice import wrap
 
 log = logging.getLogger(__name__)
@@ -85,6 +86,11 @@ def _circular_median(u: list[float]) -> float:
     return float((around + np.median(wrap(x - around))) % C.PITCH)
 
 
+def _spread(deviations) -> float:
+    """中央値からのずれの、二乗平均の平方根。コマ数が少なく、たまたまそろったときのために下限を置く"""
+    return max(float(np.sqrt(np.mean(np.square(deviations)))), C.SPREAD_MIN)
+
+
 def _known(samples: Sequence[_Sample], name: str) -> list[float]:
     return [x for s in samples if (x := getattr(s, name)) is not None]
 
@@ -101,7 +107,8 @@ def compute_roll(items: Sequence[FrameAnalysis]) -> RollValues:
 
     別のフィルムの疑いは mixed_film で調べる。
     """
-    samples = [_sample(a) for a in items if a.box0 is not None]
+    found = [a for a in items if a.box0 is not None]
+    samples = [_sample(a) for a in found]
     good = [s for s in samples if s.good]
     nominal = RollValues(None, C.FRAME_WIDTH, C.FRAME_TOP, C.FRAME_BOTTOM, len(good))
     if len(good) < C.ROLL_MIN:
@@ -135,10 +142,14 @@ def compute_roll(items: Sequence[FrameAnalysis]) -> RollValues:
     q1, q3 = np.percentile(offsets, [25, 75])
     scattered = q3 - q1 > C.PHASE_IQR
     few = {k: getattr(nominal, k) for k in ("top", "bottom") if len(_known(aligned, k)) < C.ROLL_MIN}
+    width = float(np.median([s.width for s in good]))
     r = replace(
         r,
         phi=None if scattered else r.phi,
-        width=float(np.median([s.width for s in good])),
+        width=width,
+        width_sd=_spread([s.width - width for s in good]),
+        phase_sd=_spread(offsets),
+        gap=roll_gap([g for a, s in zip(found, samples) if s.good for g in a.gaps]),
         turned=tuple(s.frame_id for s, t in zip(samples, turned) if t and s.good),
         mixed=far if len(far) >= C.MIXED_MIN and not scattered else (),
         **few,

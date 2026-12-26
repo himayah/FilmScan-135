@@ -58,7 +58,9 @@ def truth(a):
     if not q or np.isfinite(r["info"]["film"]).any(): return None
     lo = q.get("L", q.get("R", 0) - ro["W"]); return n, (lo, q.get("R", lo + ro["W"])), G
 def cam_first(a):
-    d, (n, t, _), dw, s = a; r, L = load(d, n); L = warp(r, L, t, dw, s); c = m.coarse(L, r["u0"], r["u1"]); e = m.refine_lr(L, r["u0"], c); e.update(m.refine_tb(L, r["u0"], mid(e, "L"), mid(e, "R"), m.NOMINAL["T"], m.NOMINAL["B"], .45)); return dict(path=r["path"], info=r["info"], c0=c, e0=e)
+    d, (n, t, _), dw, s = a; r, L = load(d, n); L = warp(r, L, t, dw, s); c = m.coarse(L, r["u0"], r["u1"]); e = m.refine_lr(L, r["u0"], c); e.update(m.refine_tb(L, r["u0"], mid(e, "L"), mid(e, "R"), m.NOMINAL["T"], m.NOMINAL["B"], .45)); i = dict(r["info"])
+    if hasattr(m, "gap_widths"): i["gaps"] = m.gap_widths(L, r["u0"], i["vis"], e)      # コマ長を変えると、間の幅も変わる(1.16 から)
+    return dict(path=r["path"], info=i, c0=c, e0=e)
 def cam_final(a):
     d, (n, t, G), dw, s, ro, c0 = a; r, L = load(d, n); x = m.decide(warp(r, L, t, dw, s), r["u0"], r["u1"], c0, ro, None, r["info"]); return dw, x["conf"], worst(x["edges"], G, dict(L=s - dw / 2, R=s + dw / 2))
 def cameras(po, d, G, RO):

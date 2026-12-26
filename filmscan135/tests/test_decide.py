@@ -86,7 +86,7 @@ def test_one_weak_edge_is_inferred(side):
     assert d.confidence is ESTIMATED
     assert d.reasons == ((P.LEFT_INFERRED if side == "left" else P.RIGHT_INFERRED),)
     assert getattr(d.box, side).source is INFERRED
-    assert d.box.width == pytest.approx(36.9)
+    assert d.box.width == pytest.approx(36.9, abs=0.03)
     assert errors(d, f).max() < 0.05
 
 
@@ -102,17 +102,18 @@ def test_wrong_width_of_weak_side_is_replaced():
     left = replace(solo("a", 1.0).box0.left, score=0.2)
     right = solo("a", 1.0).box0.right
     for shift, source in ((0.7, MEASURED), (0.9, INFERRED)):
-        l, r, conf, _ = P._settle_lr(replace(left, pos=left.pos + shift), right, 1.0, 36.9)
+        l, r, conf, *_ = P._settle_lr(replace(left, pos=left.pos + shift), right, 1.0, roll(), [roll()])
         assert l.source is source and r is right
         assert conf is (HIGH if source is MEASURED else ESTIMATED)
     strong = replace(left, pos=left.pos + 0.9, score=0.35)
-    assert P._settle_lr(strong, right, 1.0, 36.9)[0] is strong
+    assert P._settle_lr(strong, right, 1.0, roll(), [roll()])[0] is strong
 
 
-def test_inferred_edge_keeps_width_and_mirrors_bow():
+def test_inferred_edge_is_symmetric_and_mirrors_bow():
     b = solo("a", 1.0).box0
     left, right = replace(b.left, score=0.05), replace(b.right, bow=-0.2, tilt=0.1)
-    l, *_ = P._settle_lr(left, right, 1.0, 36.9)
+    r = roll(phi=(right.mid - 36.9 / 2) % C.PITCH)
+    l, *_ = P._settle_lr(left, right, 1.0, r, [r])
     assert l.mid == pytest.approx(right.mid - 36.9)
     assert (l.bow, l.tilt, l.score) == (0.2, 0.0, 0.05)
 

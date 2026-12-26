@@ -277,7 +277,8 @@ def test_same_as_reference(reference, side, distance):
         roll = replace(ROLL, phi=f.center % C.PITCH, width=f.width + longer)
         d = decide(a, roll, FrameSettings())
         r = reference.decide(a.strip.astype(np.float32), *f.u, dict(c=a.coarse_c),
-                             dict(phi=roll.phi, W=roll.width, T=roll.top, B=roll.bottom),
+                             dict(phi=roll.phi, W=roll.width, T=roll.top, B=roll.bottom,
+                                  W_sd=roll.width_sd, phi_sd=roll.phase_sd, gap=roll.gap),
                              info=dict(vis=f.u, film=a.film, rms=0.01, shear=0.2))
         assert (d.confidence.name, " / ".join(d.reasons) or "四辺とも整合") == (r["conf"], r["why"].split("(0.")[0]), f
         for k, e in zip("LR", (d.box.left, d.box.right)):

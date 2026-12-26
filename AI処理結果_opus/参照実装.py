@@ -34,9 +34,13 @@ RMS_MAX, SHEAR_MAX = 0.15, 6.0      # 格子の残差 [mm] と剪断角 [度] �
 END_GAP, END_COLUMN, END_RUN = (.12, .50), .8, .30      # 切り口: 透過光と未露光部の差の範囲(自然対数) / フィルムの外とみなす列の割合 / 続く幅 [mm]
 END_RIM, END_FILL = .20, .10        # 切り口の内側の、断面の影で暗くなる幅 / 塗りつぶす明るさを測る幅 [mm]
 END_BLUR, END_NEAR, END_OVER = .35, .15, .5     # 切り口に近くて縁を測れない範囲 / 弱い縁でも測定値を使う差 / コマの途中で切れているとみなす量 [mm]
+GAP_AT, GAP_REACH, GAP_ROOM, GAP_IQR = 1.2, .9, .5, .15     # コマの間の幅の測定: 隣のコマの縁を探す位置と範囲 / 写っている範囲の端からの余裕 / 四分位範囲の上限 [mm]
+PAIR_MIN, PAIR_REACH, PAIR_GAP, PAIR_OWN = .20, .60, .15, .30  # 隣のコマの縁と合わせた得点の下限 / 位置の範囲 / 間の幅の個体差 / 自分の縁らしい線との差の上限 [mm]
+SPREAD_MIN, INFER_TOL = .05, .60    # コマ長と位相のばらつきの下限 / コマ長からの推定と位相からの推定の差の上限 [mm]
+CLEAR, CLEAR_TOL, CLEAR_MAX, DARK_MIN = (.25, .90), .30, .003, .004         # 縁の外の必ず素抜けになる範囲 / 中心のずれの許容 [mm] / 素抜けとみなす暗さの上限 / 素抜けでないとみなす暗さの下限(自然対数)
 INSET, EDGE = 0.10, 3.15            # 枠の内側を切る幅 / 孔の中心から、パーフォレーションまで含めて切る位置まで [mm]
 SCALES = (.5, .25, 1.)              # 孔を探す縮尺。順に試す
-NOMINAL = dict(W=36.9, T=1.6, B=26.45, phi=None)   # 基準コマが足りないとき。位相の制限はしない
+NOMINAL = dict(W=36.9, T=1.6, B=26.45, phi=None, W_sd=SPREAD_MIN, phi_sd=SPREAD_MIN, gap=None)   # 基準コマが足りないとき。位相の制限はしない
 cv2.setNumThreads(1)
 
 
@@ -272,8 +276,8 @@ def vote(d):   # d = 縁の先が暗くなる量。逆に明るくなる行は�
     return np.where(d > 0, np.clip(d / STEP_TAU, 0, 1), 1.5 * np.clip(d / STEP_TAU, -1, 0))
 
 BOWS = np.arange(-.35, .36, .05)
-def coarse(L, u0, u1, phis=None, near=None, W=None):
-    """36mm枠の左右の縁と、38mm離れた隣コマの縁を同時に照合する。phis=許す位相の一覧。near(手動の中心)があれば位相は見ない。W=コマ長(前後0.3mmだけを探す。なければ W_RANGE)"""
+def coarse(L, u0, u1, phis=None, near=None, W=None, clear=None):
+    """36mm枠の左右の縁と、38mm離れた隣コマの縁を同時に照合する。phis=許す位相の一覧。near(手動の中心)があれば位相は見ない。W=コマ長(前後0.3mmだけを探す。なければ W_RANGE)。clear=許す中心の一覧"""
     s = S // 2; H = cv2.resize(L, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA); a, b, bl = int((2.4 + 4.5) * s), int((25.8 + 4.5) * s), s // 2
     I = H[a:b]; I = I[:len(I) // bl * bl].reshape(-1, bl, H.shape[1]).mean(1); st = box_step(I, 6, 1); vc = np.linspace(-1, 1, len(I)); nu = I.shape[1]
     EL, ER = np.zeros((len(BOWS), nu)), np.zeros((len(BOWS), nu)); fl, fr = vote(-st), vote(st)
@@ -289,6 +293,7 @@ def coarse(L, u0, u1, phis=None, near=None, W=None):
             up = sc > best; best[up] = sc[up]; Wb[up] = W
     if near is not None: best = np.where(np.abs(cs - near) < PHASE_TOL, best, -9)
     elif phis: best = np.where(np.min([np.abs(wrap(cs - p)) for p in phis], 0) < PHASE_TOL, best, -9)
+    if clear is not None: best = np.where((np.abs(cs[:, None] - clear) <= CLEAR_TOL).any(1), best, -9)
     i = int(np.argmax(best)); far = np.abs(cs - cs[i]) > 1
     return dict(c=float(cs[i]), W=float(Wb[i]), score=float(best[i]), alt=float(best[far].max()))
 
@@ -303,9 +308,11 @@ def fit_curve(Dm, x0, ts, offs, tilts, bows):
     V, W = np.array(V) / EDGE_CAP, np.array(W); n, i = divmod(int(np.argmax(np.where(V >= V.max() - EDGE_TIE, W, -9))), len(offs))
     return float(V.max()), float(offs[i]), float(tilts[n % len(tilts)]), float(bows[n // len(tilts)])
 
+def rows(L, v0, v1):                                  # 幅方向 0.5mm ごとの平均
+    bl = S // 2; I = L[int((v0 + 4.5) * S):int((v1 + 4.5) * S)]; return I[:len(I) // bl * bl].reshape(-1, bl, L.shape[1]).mean(1)
+
 def refine_lr(L, u0, d):
-    a, b, bl = int((2.2 + 4.5) * S), int((26 + 4.5) * S), S // 2; I = L[a:b]; I = I[:len(I) // bl * bl].reshape(-1, bl, L.shape[1]).mean(1)
-    G = box_step(I, 5, 0); ts = np.linspace(-1, 1, len(I)); r = {}
+    I = rows(L, 2.2, 26); G = box_step(I, 5, 0); ts = np.linspace(-1, 1, len(I)); r = {}
     for k, sg, x in (("L", -1, d["c"] - d["W"] / 2), ("R", 1, d["c"] + d["W"] / 2)):
         fit = lambda x, w: fit_curve(sg * G, x - u0, ts, np.arange(-w, w + .001, .025), np.arange(-.2, .21, .05), np.arange(-.45, .46, .05)); s_, o, a_, b_ = fit(x, .7)
         if abs(o) > .49:                                  # 範囲の外の縁に、傾きと弓で無理に届かせると四隅が歪む。端の近くで見つけたら、そこからもう一度当てはめる
@@ -313,6 +320,42 @@ def refine_lr(L, u0, d):
             if z[0] >= STRONG and z[0] > s_ + EDGE_TIE: x += o + b_; s_, o, a_, b_ = z
         r[k] = dict(pos=x + o, tilt=a_, bow=b_, s=s_)     # pos: 端の位置。中央は pos+bow
     return r
+
+# ---- コマとコマの間。必ず素抜けで、コマ送りが規則的なら幅は一定 ----
+def gap_widths(L, u0, seen, e):
+    """このコマの縁と隣のコマの縁の間隔。両方ともはっきり測れた側だけ。seen=フィルムの写っている範囲"""
+    I = rows(L, 2.2, 26); G = box_step(I, 5, 0); ts = np.linspace(-1, 1, len(I)); out = []
+    for k, sg in (("L", -1), ("R", 1)):
+        if e[k]["s"] < STRONG: continue
+        m = e[k]["pos"] + e[k]["bow"]; x = m + sg * GAP_AT; s_, o, _, b_ = fit_curve(-sg * G, x - u0, ts, np.arange(-GAP_REACH, GAP_REACH + .001, .025), np.arange(-.2, .21, .05), np.arange(-.45, .46, .05)); n = x + o + b_
+        if s_ >= STRONG and seen[0] + GAP_ROOM < n < seen[1] - GAP_ROOM: out.append(sg * (n - m))
+    return out
+
+def refine_pair(L, u0, x0, gap, sg):
+    """x0 の前後で、このコマの縁(sg: 右 +1、左 -1)と、間の幅だけ離れた隣のコマの縁を同時に当てはめる。(得点の和, 縁)"""
+    I = rows(L, 2.2, 26); G = box_step(I, 5, 0); ts = np.linspace(-1, 1, len(I)); J = np.arange(len(I))[:, None]; k = round(PAIR_GAP / .05); os_ = np.arange(-round(PAIR_REACH / .05), round(PAIR_REACH / .05) + 1) * .05; wide = np.arange(-round(PAIR_REACH / .05) - k, round(PAIR_REACH / .05) + k + 1) * .05; V, W, shape = [], [], []
+    def along(D_, x, o):
+        X = np.round((x[:, None] + o[None]) * S).astype(int); d = np.where((X >= 0) & (X < D_.shape[1]), D_[J, np.clip(X, 0, D_.shape[1] - 1)], 0); c = np.clip(d, -EDGE_CAP, EDGE_CAP); return np.where(c < 0, 1.5 * c, c).mean(0) / EDGE_CAP, d.mean(0)
+    for b in np.arange(-3, 4) * .15:
+        for a in np.arange(-2, 3) * .1:
+            x = x0 - u0 + a * ts + b * (1 - ts ** 2); own, st = along(sg * G, x, os_); nb, sn = along(-sg * G, x + sg * gap, wide); n = len(os_); top = lambda q: np.max([q[j:j + n] for j in range(2 * k + 1)], 0)
+            V.append(own + top(nb)); W.append(st + top(sn)); shape.append((a, b, own))
+    V, W = np.array(V), np.array(W); i, j = divmod(int(np.argmax(np.where(V >= V.max() - EDGE_TIE, W, -9))), len(os_)); a, b, own = shape[i]
+    return float(V.max()), dict(pos=float(x0 + os_[j]), tilt=float(a), bow=float(b), s=float(own[j]))
+
+def disputed(L, u0, x0, sg, e):
+    """隣のコマの縁から決めた縁 e(x0 の前後を探した)と違う所に、このコマ自身の縁らしい線があるか"""
+    I = rows(L, 2.2, 26); s_, o, _, b_ = fit_curve(sg * box_step(I, 5, 0), x0 - u0, np.linspace(-1, 1, len(I)), np.arange(-PAIR_REACH, PAIR_REACH + .001, .025), np.arange(-.2, .21, .05), np.arange(-.45, .46, .05)); return s_ >= WEAK and abs(x0 + o + b_ - e["pos"] - e["bow"]) > PAIR_OWN
+
+def darkness(L, u0, u1, seen, W):
+    """コマの中心を0.1mmずつ動かし、左右の縁のすぐ外が、付近(両隣6mm)の最も明るい所よりどれだけ暗いか。0なら素抜け。左右の悪い方。(中心, 暗さ)"""
+    I = rows(L, 2.4, 25.8); h, n = I.shape; ts = np.linspace(-1, 1, h); J = np.arange(h)[:, None]; c = np.cumsum(np.pad(I, ((0, 0), (1, 0))), 1); mean = lambda w: ((c[:, w:] - c[:, :-w]) / w).astype(np.float32)
+    lo, hi = max(int((seen[0] - u0) * S), 0), min(int((seen[1] - u0) * S), n); sm, rc, q, span = 12, 6 * S, round((CLEAR[1] - CLEAR[0]) * S), round(sum(CLEAR) * S); ref = np.full((h, n + 2 * rc), -99., np.float32); ref[:, rc + lo:rc + hi - sm + 1] = mean(sm)[:, lo:hi - sm + 1]
+    top = cv2.dilate(ref, np.ones((1, rc), np.uint8), anchor=(0, 0), borderType=cv2.BORDER_REPLICATE); core = mean(q); cs = np.arange((u0 + u1) / 2 - FRAME_PITCH / 2, (u0 + u1) / 2 + FRAME_PITCH / 2 - .05, .1); out = np.full((2, len(cs)), -np.inf)
+    for r, sg in zip(out, (-1, 1)):
+        x = (cs + sg * W / 2 - u0) * S; a = np.round(x if sg > 0 else x - span).astype(int); ok = (a - 12 - 60 >= lo) & (a + span + 12 + 60 <= hi)      # 間の外に0.3mm空けて比べる。比べる所が1.5mm以上写っている側だけ
+        if ok.any(): a = a[ok]; m = np.minimum(top[:, a - 12 - sm + 1], top[:, a + span + 12 + rc]); r[ok] = np.min([np.clip(m - core[J, a + round(CLEAR[0] * S) + np.round(b * (1 - ts ** 2) * S).astype(int)[:, None]], 0, EDGE_CAP).mean(0) for b in np.arange(-3, 4) * .1], 0)
+    d = out.max(0); return cs, np.where(np.isfinite(d), d, np.nan)
 
 def refine_tb(L, u0, uL, uR, T0, B0, half):
     i0, i1 = max(int((uL + .6 - u0) * S), 0), min(int((uR - .6 - u0) * S), L.shape[1]); u = u0 + (np.arange(i0, i1) + .5) / S; bl = S // 2; m = len(u) // bl * bl
@@ -336,18 +379,25 @@ def misfit(v, c=None, T=None, B=None):
     return z + sum(min(abs(x - v[k]) / TB_SD, 4) for k, x in (("T", T), ("B", B)) if x is not None)
 def tb_mean(c): return c["pos"] + c["bow"] * 2 / 3    # 上下辺の平均の位置
 
+def phase_center(u, ways): return min((u - wrap(u - v["phi"]) for v in ways), key=lambda x: abs(x - u))      # ロールの位相に合う、最も近い中心
+def guess(m, sg, roll, ways):
+    """反対側の縁の位置 m から、縁の位置を決める。(コマ長だけ, 位相に合う中心で折り返し, ばらつきの小さい方を重く見た平均)"""
+    x = m + sg * roll["W"]
+    if roll["phi"] is None: return x, x, x
+    y = 2 * phase_center(m + sg * roll["W"] / 2, ways) - m; a, b = roll["W_sd"] ** -2, (2 * roll["phi_sd"]) ** -2; return x, y, (a * x + b * y) / (a + b)
+
 def decide(L, u0, u1, c0, roll, near=None, info=None):
     """ロール共通値 roll(phi,W,T,B,rev) を使った最終決定と確信度"""
     ways = [roll, turned(roll)] if roll.get("rev") else [roll]       # rev: 180度回して置いたコマがロールにある
     away = roll["W"] + W_ROLL < W_RANGE[0] or roll["W"] - W_ROLL > W_RANGE[1]         # コマ長が既定の範囲から大きく外れたカメラでだけ、ロールのコマ長に合わせて探す
     c = coarse(L, u0, u1, [v["phi"] for v in ways if v["phi"] is not None], near, roll["W"] if away else None); e = refine_lr(L, u0, c); why = []
     sL, sR = e["L"]["s"], e["R"]["s"]; margin = c["score"] - c["alt"]; agree = near is not None or abs(c["c"] - c0["c"]) < AGREE
-    src = {"L": "測定", "R": "測定"}
+    src = {"L": "測定", "R": "測定"}; raw = dict(e); clash = None; middle = lambda c: c["pos"] + c["bow"]; put = lambda m, b, s: dict(pos=m - b, tilt=0., bow=b, s=s)
     if max(sL, sR) >= STRONG:
         for k, o, sg in (("L", "R", -1), ("R", "L", 1)):
             wide = abs((e["R"]["pos"] + e["R"]["bow"]) - (e["L"]["pos"] + e["L"]["bow"]) - roll["W"]) > .8 and e[k]["s"] < STRONG
             if e[k]["s"] < WEAK or (wide and e[k]["s"] < e[o]["s"]):
-                mid = e[o]["pos"] + e[o]["bow"] + sg * roll["W"]; e[k] = dict(pos=mid + e[o]["bow"], tilt=0., bow=-e[o]["bow"], s=e[k]["s"]); src[k] = "推定"; why.append(f"{'左' if k == 'L' else '右'}辺は反対側とロールのコマ長から推定")
+                x, y, m = guess(middle(e[o]), sg, roll, ways); clash = (k, o, sg, x) if abs(x - y) > INFER_TOL else None; e[k] = put(m, -e[o]["bow"], e[k]["s"]); src[k] = "推定"; why.append(f"{'左' if k == 'L' else '右'}辺は反対側の縁とロール値から推定")
         conf = "HIGH" if "推定" not in src.values() else "ESTIMATED"
     else:
         conf = "REVIEW"; why.append("左右の縁がどちらも弱い(ほぼ未露光・かぶり等)")
@@ -369,17 +419,45 @@ def decide(L, u0, u1, c0, roll, near=None, info=None):
             conf = "ESTIMATED"; why = [w for w in why if "切り口" in w] + [f"{'左' if k == 'L' else '右'}辺はフィルムの切り口と重なるので、反対側とロールのコマ長から推定"]
     if any(src[k] == "推定" and np.isfinite(lim[o]) for k, o in ("LR", "RL")): doubt.append("コマの縁がフィルムの切り口に隠れている疑いがある")   # もとにした縁が本物でないかもしれない
     if doubt: conf = "REVIEW"; why += list(dict.fromkeys(doubt))
-    if margin < MARGIN_MIN: conf = "REVIEW"; why.append(f"次点の位置と得点差が小さい({margin:.2f})")
-    mL, mR = e["L"]["pos"] + e["L"]["bow"], e["R"]["pos"] + e["R"]["bow"]; q = []
+    small = margin < MARGIN_MIN; mL, mR = middle(e["L"]), middle(e["R"]); q = []
     if not agree and src["L"] == src["R"] == "測定" and min(sL, sR) >= WEAK and abs(mR - mL - roll["W"]) <= WEAK_WIDTH:      # 左右とも測れてコマ長も合うなら、位相を使わずロールのコマ長だけで探し直し、同じ位置になれば食い違いとしない
         z = refine_lr(L, u0, coarse(L, u0, u1, W=roll["W"])); agree = abs(sum(z[k]["pos"] + z[k]["bow"] for k in "LR") - mL - mR) / 2 < AGREE
+    if roll["phi"] is not None and not doubt and not any("切り口" in w for w in why) and (small or not agree or conf != "HIGH"):      # 弱い縁と位置の疑いを、コマの間で確かめる
+        vis = info.get("vis", WHOLE) if info else WHOLE; dark = []; by_end = lambda x, sg: sg * ((film[1] if sg > 0 else film[0]) - x) < END_BLUR
+        def pair(xs, sg):                            # 隣のコマの縁と合わせて測った縁と、それがこのコマ自身の線と食い違うか
+            z = [(*refine_pair(L, u0, x, roll["gap"], sg), x) for x in xs if not by_end(x, sg)] if roll["gap"] else []; z = max(z, key=lambda t: t[0], default=(0,)); return (z[1], disputed(L, u0, z[2], sg, z[1])) if z[0] >= PAIR_MIN else (None, False)
+        def only(c):                                 # 位相に合う位置のうち、間が素抜けになるのはここだけか
+            if not dark: dark.extend(darkness(L, u0, u1, (max(film[0], vis[0]), min(film[1], vis[1])), roll["W"]))
+            cs, d = dark; d = np.where(np.isnan(d), 9., d); z = np.abs((cs - c + 19) % 38 - 19); ph = np.min([np.abs(wrap(cs - v["phi"])) for v in ways], 0) < PHASE_TOL; return np.append(d[z <= CLEAR_TOL], 9).min() <= CLEAR_MAX and np.append(d[(z > 1) & ph], 9).min() >= DARK_MIN
+        if conf == "REVIEW":                         # 左右とも弱い
+            c1 = phase_center(c["c"], ways); z = {k: pair([c1 + sg * roll["W"] / 2], sg) for k, sg in (("L", -1), ("R", 1))}; f = {k: z[k][0] or (raw[k] if raw[k]["s"] >= WEAK and not np.isfinite(lim[k]) else None) for k in "LR"}; how = {k: "測定" if f[k] is raw[k] else "推定" for k in "LR"}; ok = not (z["L"][1] or z["R"][1])
+            for k, o, sg in (("L", "R", -1), ("R", "L", 1)):
+                if f[k] is None and f[o] is not None: x, y, m = guess(middle(f[o]), sg, roll, ways); f[k] = put(m, -f[o]["bow"], raw[k]["s"]); ok = ok and abs(x - y) <= INFER_TOL and not np.isfinite(lim[k])       # 切り口のある側では、縁が隠れているかもしれない
+            if f["L"] and ok:
+                a, b = middle(f["L"]), middle(f["R"]); c1 = (a + b) / 2
+                if abs(b - a - roll["W"]) <= .8 and abs(c1 - phase_center(c1, ways)) < PHASE_TOL and only(c1): e.update(f); src.update(how); conf = "ESTIMATED"; why = ["左右の縁が弱いので、コマの間の素抜けで位置を確かめた"]
+        for k, o, sg in (("L", "R", -1), ("R", "L", 1)):
+            if conf == "ESTIMATED" and src[k] == "推定" and src[o] == "測定" and "反対側の縁" in why[0]:       # 片側を推定した。2通りの推定が食い違うときは、両方の近くを探す
+                x, y, m = guess(middle(e[o]), sg, roll, ways); z, bad = pair([x, y] if clash else [m], sg)
+                if z:
+                    e[k] = z; clash = None
+                    if bad and near is None: conf = "REVIEW"; why.append("隣のコマから決めた縁と違う所に、縁らしい線がある"); break
+        mL, mR = middle(e["L"]), middle(e["R"])
+        if conf != "REVIEW" and (small or not agree) and only((mL + mR) / 2):
+            if not agree and abs(mR - mL - roll["W"]) <= WEAK_WIDTH: z = coarse(L, u0, u1, W=roll["W"], clear=dark[0][np.nan_to_num(dark[1], nan=9.) <= CLEAR_MAX]); agree = abs(z["c"] - (mL + mR) / 2) < AGREE and z["score"] - z["alt"] >= MARGIN_MIN
+            small = False
+    if clash:                                        # どちらの推定が正しいか分からないので、コマ長だけで決めて要確認
+        k, o, sg, x = clash
+        if not any("切り口" in w for w in why): e[k] = put(x, -e[o]["bow"], e[k]["s"]); mL, mR = middle(e["L"]), middle(e["R"])
+        if near is None: conf = "REVIEW"; why.append("推定した縁の位置が、コマ長と位相で食い違う")
+    if small: conf = "REVIEW"; why.append(f"次点の位置と得点差が小さい({margin:.2f})")
     if not agree: conf = "REVIEW"; why.append("単独判定とロール位相を使った判定が異なる")
     for v in ways:                                   # 置いた向きは、位相と上下辺が合う方
         r = refine_tb(L, u0, mL, mR, v["T"], v["B"], .25); q.append((misfit(v, (mL + mR) / 2, *[tb_mean(r[k]) if r[k]["s"] >= TB_ROLL else None for k in "TB"]), r))
     way = int(len(q) > 1 and q[1][0] < q[0][0]); roll = ways[way]; e.update(q[way][1])
     if info and "vis" in info:                       # 縁が写真の外にあるはずなら、内側の別の線を拾っている
         lo, hi = info["vis"]; cut = False
-        for s, a, b, ok, gap in ((sL, mL, mR - roll["W"], src["R"] == "測定", lambda u: u - lo), (sR, mR, mL + roll["W"], src["L"] == "測定", lambda u: hi - u)):
+        for s, a, b, ok, gap in ((e["L"]["s"], mL, mR - roll["W"], src["R"] == "測定", lambda u: u - lo), (e["R"]["s"], mR, mL + roll["W"], src["L"] == "測定", lambda u: hi - u)):
             b = b if ok else a; sure = s >= STRONG and abs(a - b) <= WEAK_WIDTH      # a=見つけた縁、b=反対側の縁とコマ長から予想した縁
             cut |= min(gap(a), gap(b)) < (0 if sure else CUT_TOL)
         if cut: conf = "REVIEW"; why.append("コマの端が写真に写っていない")
@@ -466,7 +544,7 @@ def pass1(path):
     try: M, info = fit_lattice(rgb)
     except RuntimeError as ex: return dict(path=path, error=str(ex))
     u0, u1 = u_range(M, rgb.shape); R = resample(gray_of(rgb), M, u0, u1, -4.5, D + 4.5, S); info["vis"] = visible(M, rgb.shape); L, info["film"] = film_ends(np.log(np.maximum(R.astype(np.float32), 3)), u0, info["vis"])
-    c = coarse(L, u0, u1); e = refine_lr(L, u0, c); mL, mR = [e[k]["pos"] + e[k]["bow"] for k in "LR"]; e.update(refine_tb(L, u0, mL, mR, NOMINAL["T"], NOMINAL["B"], .45))
+    c = coarse(L, u0, u1); e = refine_lr(L, u0, c); mL, mR = [e[k]["pos"] + e[k]["bow"] for k in "LR"]; e.update(refine_tb(L, u0, mL, mR, NOMINAL["T"], NOMINAL["B"], .45)); info["gaps"] = gap_widths(L, u0, (max(info["film"][0], info["vis"][0]), min(info["film"][1], info["vis"][1])), e)
     return dict(path=path, M=M, info=info, u0=u0, u1=u1, c0=c, e0=e, L=L.astype(np.float16), t_load=t1 - t, t_ana=time.time() - t1)
 
 def roll_values(rs):
@@ -475,7 +553,7 @@ def roll_values(rs):
     for r in rs:
         if "error" in r: continue
         e, i = r["e0"], r["info"]; good = i["rms"] <= RMS_MAX and i["shear"] <= SHEAR_MAX and min(e["L"]["s"], e["R"]["s"]) >= STRONG and r["c0"]["score"] - r["c0"]["alt"] > .5
-        mL, mR = e["L"]["pos"] + e["L"]["bow"], e["R"]["pos"] + e["R"]["bow"]; F.append(dict(name=Path(r["path"]).stem, good=good, W=mR - mL, c=(mL + mR) / 2 if good else None, **{k: tb_mean(e[k]) if e[k]["s"] >= TB_ROLL else None for k in "TB"}))
+        mL, mR = e["L"]["pos"] + e["L"]["bow"], e["R"]["pos"] + e["R"]["bow"]; F.append(dict(name=Path(r["path"]).stem, good=good, gaps=i.get("gaps", ()), W=mR - mL, c=(mL + mR) / 2 if good else None, **{k: tb_mean(e[k]) if e[k]["s"] >= TB_ROLL else None for k in "TB"}))
     good = [f for f in F if f["good"]]; ro = dict(NOMINAL, n=len(good), mixed=[], rev=[]); fit = lambda f, v: misfit(v, f["c"], f["T"], f["B"]); far = []
     def center(q, v):                                # q の中央値。足りないものは v のまま
         x = {k: [f[k] for f in q if f[k] is not None] for k in ("c", "T", "B")}; return dict(v, phi=circ_median(x["c"]) if x["c"] else v["phi"], **{k: float(np.median(x[k])) if len(x[k]) >= 3 else v[k] for k in "TB"})
@@ -488,6 +566,7 @@ def roll_values(rs):
             if sum(rev) * 2 > len(F): v = turned(v); rev = opposite(v)        # 多い方の向きを基準にする
             q = [back(f) if k else f for f, k in zip(F, rev)]; v = center(q, v)
         d = np.array([wrap(f["c"] - v["phi"]) for f in q if f["good"]]); ro.update(v, W=float(np.median([f["W"] for f in good])), rev=[f["name"] for f, k in zip(F, rev) if k and f["good"]])
+        rms = lambda x: max(float(np.sqrt(np.mean(np.square(x)))), SPREAD_MIN); g = [x for f in good for x in f["gaps"]]; ro.update(W_sd=rms([f["W"] - ro["W"] for f in good]), phi_sd=rms(d), gap=float(np.median(g)) if len(g) >= 3 and np.subtract(*np.percentile(g, [75, 25])) <= GAP_IQR else None)
         ro.update({k: NOMINAL[k] for k in "TB" if sum(f[k] is not None for f in q) < 3})        # 標本が足りない辺は既定値
         far = [f["name"] for f, x in zip(good, d) if abs(x) > .6]
         if np.subtract(*np.percentile(d, [75, 25])) > PHASE_IQR: ro["phi"] = None      # 位相がばらばら。混在を疑うが、どのコマが別のフィルムかは分からない

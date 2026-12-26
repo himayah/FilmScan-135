@@ -136,7 +136,7 @@ def random_roll(seed):
 def for_reference(a):
     b = a.box0
     e = {k: dict(pos=x.pos, tilt=x.tilt, bow=x.bow, s=x.score) for k, x in zip("LRTB", (b.left, b.right, b.top, b.bottom))}
-    return dict(path=a.frame_id, info=dict(rms=a.lattice.rms_mm, shear=a.lattice.shear_deg), e0=e,
+    return dict(path=a.frame_id, info=dict(rms=a.lattice.rms_mm, shear=a.lattice.shear_deg, gaps=a.gaps), e0=e,
                 c0=dict(score=a.coarse_margin, alt=0.0))
 
 
@@ -148,10 +148,13 @@ def test_same_as_reference(reference):
     seen = set()
     for seed in (*range(1500), 7332, 10606, 12080):
         items = random_roll(seed)
+        g = np.random.default_rng(seed)
+        widths, spread = g.uniform(1.0, 1.7), g.choice([0.03, 0.1, 0.3])
+        items = [replace(a, gaps=tuple(widths + g.normal(0, spread, g.integers(0, 3)))) for a in items]
         r, v = compute_roll(items), reference.roll_values([for_reference(a) for a in items])
-        got = (r.phi, r.width, r.top, r.bottom)
-        assert got == pytest.approx((v["phi"], v["W"], v["T"], v["B"])), seed
+        got = (r.phi, r.width, r.top, r.bottom, r.width_sd, r.phase_sd, r.gap)
+        assert got == pytest.approx([v[k] for k in ("phi", "W", "T", "B", "W_sd", "phi_sd", "gap")]), seed
         names = [tuple(Path(x).stem for x in t) for t in (r.turned, r.mixed)]
         assert names == [tuple(v["rev"]), tuple(v["mixed"])], seed
-        seen.add((r.phi is None, bool(r.turned), mixed_film(r)))
-    assert len(seen) >= 6  # この試験が、いろいろな場合を作れていること
+        seen.add((r.phi is None, bool(r.turned), mixed_film(r), r.gap is None))
+    assert len(seen) >= 11  # この試験が、いろいろな場合を作れていること
