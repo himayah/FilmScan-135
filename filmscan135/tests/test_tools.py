@@ -332,20 +332,121 @@ def test_redo_one_edge(scene):
     assert a.marks["T"] is None and a.edge is None
 
 
-def test_review_main_loop(photos, monkeypatch, capsys):
-    folder, _ = photos
-    path = folder / "正解.json"
-    names = [f"IMG_{i}.png" for i in range(4)]
-    old = {n: {"size": [1920, 1300], "L": [300.0, 600.0], "R": None, "T": [900.0, 200.0], "B": [900.0, 1100.0]} for n in names[:3]}
-    common.save_truth(path, old)
+def reviewing(img, m):
+    """見直しで開いたところ。4辺とも前の記録がある"""
+    a = annotate.Annotator(img, m)
+    a.marks = {k: tuple(np.round(film_to_px(m, [MM[k]])[0], 2).tolist()) for k in "LRTB"}
+    return a, dict(a.marks)
+
+
+def test_undo_keeps_the_former_record(scene):
+    """見直しで、Z が前の記録を消さない"""
+    _, img, m = scene
+    a, before = reviewing(img, m)
+    a.undo()  # まだ何も直していない
+    assert a.marks == before and a.edge is None
+
+    a.redo("L")  # 直した後で、やはり戻す
+    click_mm(a, MM["L"][0] + 0.5, MM["L"][1])
+    assert a.edge is None and a.marks["L"] != before["L"]
+    a.undo()
+    assert a.marks == before and a.edge is None
+    a.skip()  # 4辺とも残っているので、「読めない」を押しても何も変わらない
+    a.undo()
+    assert a.marks == before
+
+
+def test_undo_goes_back_one_change_at_a_time(scene):
+    _, img, m = scene
+    a, before = reviewing(img, m)
+    a.redo("T")
+    a.skip()
+    once = dict(a.marks)
+    assert once == {**before, "T": None}
+    a.redo("T")
+    click_mm(a, *MM["T"])  # 前が「読めない」なので全体から選ぶ。拡大した
+    a.undo()
+    assert a.marks == once and a.edge is None and not a.zoomed  # 選び直すのをやめた
+    a.redo("R")
+    click_mm(a, MM["R"][0] - 0.5, MM["R"][1])
+    a.undo()
+    assert a.marks == once
+    a.undo()
+    assert a.marks == before
+
+
+def test_undo_after_the_first_record(scene):
+    """初めて記録するコマでは、直した辺を戻した後、記録した順に消える"""
+    _, img, m = scene
+    a = annotate.Annotator(img, m)
+    for k in "LRTB":
+        mark(a, k, *MM[k])
+    before = dict(a.marks)
+    a.redo("L")
+    a.skip()
+    a.undo()
+    assert a.marks == before
+    a.undo()
+    assert a.edge == "B" and a.marks == {k: before[k] for k in "LRT"}
+
+
+@pytest.fixture
+def press(monkeypatch):
+    """窓の代わりに、決めた順でキーを送る"""
     for name in ("namedWindow", "imshow", "setMouseCallback"):
         monkeypatch.setattr(cv2, name, lambda *a: None)
     monkeypatch.setattr(cv2, "getWindowProperty", lambda *a: 1)
     monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
 
-    def press(*keys):
+    def send(*keys):
         it = iter([ord(k) if isinstance(k, str) else k for k in keys])
         monkeypatch.setattr(cv2, "waitKey", lambda _: next(it))
+
+    return send
+
+
+def test_review_skips_a_photo_of_another_size(photos, press, capsys):
+    """記録した後で差し替わった写真。古い位置に、新しい大きさを付けて保存しない"""
+    folder, _ = photos
+    marks = {"L": [300.0, 600.0], "R": None, "T": None, "B": None}
+    old = {f"IMG_{i}.png": {"size": size, **marks} for i, size in enumerate(([1920, 1300], [2500, 1880], [1920, 1300]))}
+    common.save_truth(folder / "正解.json", old)
+    press(13, "l", "n", 13)  # 1枚目はそのまま。2枚目は飛ばすので、次に直すのは3枚目
+    assert annotate.main([str(folder), "--review"]) == 0
+    assert "IMG_1.png: 写真の大きさが" in capsys.readouterr().out
+    assert common.load_truth(folder / "正解.json") == {**old, "IMG_2.png": {**old["IMG_2.png"], "L": None}}
+
+
+def test_review_keeps_the_first_record_of_every_frame(photos, press):
+    """1回目の見直しの後に記録したコマも、見直す前の記録を残す"""
+    folder, _ = photos
+    size, marks = [1920, 1300], {"L": [300.0, 600.0], "R": None, "T": None, "B": None}
+    first = {"IMG_0.png": {"size": size, **marks}}
+    common.save_truth(folder / "正解.json", first)
+    press("l", "n", 13)
+    assert annotate.main([str(folder), "--review"]) == 0
+    now = common.load_truth(folder / "正解.json")
+    second = {"IMG_1.png": {"size": size, **marks}}
+    common.save_truth(folder / "正解.json", {**now, **second})
+    press(13, "l", "n", 13)
+    assert annotate.main([str(folder), "--review"]) == 0
+    assert common.load_truth(folder / "正解_見直し前.json") == {**first, **second}
+
+
+def test_review_and_redo_are_exclusive(photos, capsys):
+    folder, _ = photos
+    for order in (["--review", "--redo", "IMG_0.png"], ["--redo", "IMG_0.png", "--review", "IMG_1.png"]):
+        with pytest.raises(SystemExit) as stop:
+            annotate.main([str(folder), *order])
+        assert stop.value.code == 2 and "一緒に指定できません" in capsys.readouterr().err
+
+
+def test_review_main_loop(photos, press, capsys):
+    folder, _ = photos
+    path = folder / "正解.json"
+    names = [f"IMG_{i}.png" for i in range(4)]
+    old = {n: {"size": [1920, 1300], "L": [300.0, 600.0], "R": None, "T": [900.0, 200.0], "B": [900.0, 1100.0]} for n in names[:3]}
+    common.save_truth(path, old)
 
     # 1枚目はそのまま、2枚目は左を「読めない」に直し、3枚目の途中で終わる。記録のない4枚目は対象にしない
     press(13, "c", "l", "n", 13, "l", "q")

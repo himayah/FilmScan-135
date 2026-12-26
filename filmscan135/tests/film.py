@@ -84,8 +84,10 @@ def film_map(origin_px=(1500.0, 200.0)) -> FilmMap:
     return FilmMap(np.array([[PPM, 0, x], [0, PPM, y], [0, 0, 1.0]]), None, (-np.inf, np.inf))
 
 
-def analysis(f: Film, name: str = "a.png", lattice: LatticeInfo = GOOD_LATTICE) -> FrameAnalysis:
-    strip, film = cover_film_ends(ln_strip(f), f.u[0], f.u)
+def analysis(f: Film, name: str = "a.png", lattice: LatticeInfo = GOOD_LATTICE,
+             strip: np.ndarray | None = None) -> FrameAnalysis:
+    """strip: ln_strip(f) に手を加えた帯を使うとき"""
+    strip, film = cover_film_ends(ln_strip(f) if strip is None else strip, f.u[0], f.u)
     c = coarse(strip, *f.u)
     left, right = refine_lr(strip, f.u[0], c.center, c.width)
     top, bottom = refine_tb(strip, f.u[0], left.mid, right.mid, C.FRAME_TOP, C.FRAME_BOTTOM, C.TB_RANGE_SOLO)

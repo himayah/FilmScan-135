@@ -7,12 +7,12 @@
 辺ごとに、だいたいの位置をクリックして拡大し、縁の上をもう一度クリックする。縁の線の上ならどこでもよい。
 1コマ終わるごとに保存し、次に起動したときは続きから始まる。
 --review は、前の記録を1コマずつ見直す。直す辺だけを選んで記録し直せる。前の記録は「正解_見直し前.json」に残す。
+記録したときと大きさの違う写真は、前の記録の位置が合わないので、見直さずに飛ばす(--redo で記録し直す)。
 """
 
 from __future__ import annotations
 
 import argparse
-import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -65,6 +65,7 @@ class Annotator:
         self.marks: dict[str, tuple[float, float] | None] = {}  # 元画像の画素。None=読めない
         self.boost = 0  # BOOST の番号
         self._old: tuple[str, tuple[float, float] | None] | None = None  # 記録し直している辺と、前の記録
+        self._history: list[dict[str, tuple[float, float] | None]] = []  # 記録を変える前の marks。古い順
         u0, u1 = u_range(m, gray.shape)
         ppm = min(window[0] / (u1 - u0), window[1] / (V1 - V0))
         self.overview = View(u0, V0, ppm, (round((u1 - u0) * ppm), round((V1 - V0) * ppm)))
@@ -101,6 +102,8 @@ class Annotator:
         self._show(View(u - w / ppm / 2, v - h / ppm / 2, ppm, (w, h)))
 
     def _record(self, p: tuple[float, float] | None) -> None:
+        if self._old is None:  # 記録し直すときは、辺を選んだときに積んである
+            self._history.append(dict(self.marks))
         self.marks[self.edge] = p
         self._old = None
         self._show(self.overview)
@@ -110,18 +113,20 @@ class Annotator:
             self._record(None)
 
     def undo(self) -> None:
-        """記録し直していれば、前の記録に戻す。拡大していればやめる。していなければ、最後に記録した辺を消す"""
-        if self._old:
-            edge, self.marks[edge] = self._old
-            self._old = None
-        elif not self.zoomed and self.marks:
-            self.marks.popitem()
+        """拡大していればやめる。していなければ、記録を1つ前の状態に戻す。記録し直す途中なら、辺を選ぶ前に戻す。
+
+        見直しで読み込んだ前の記録は、ここで変えたものではないので、消さない
+        """
+        if self._history and (self._old or not self.zoomed):
+            self.marks = self._history.pop()
+        self._old = None
         self._show(self.overview)
 
     def redo(self, edge: str) -> None:
         """4辺とも終わった後で、1つの辺だけを記録し直す。前の記録の所を拡大する"""
         if self.edge is not None:
             return
+        self._history.append(dict(self.marks))
         p = self.marks.pop(edge)
         self._old = edge, p
         if p is None:
@@ -262,14 +267,20 @@ def run(folder: Path, out: Path, redo: list[str], window: tuple[int, int], revie
     else:
         todo = [p for p in paths if p.name in done and (not review or p.name in review)]
         backup = out.with_name(f"{out.stem}_見直し前{out.suffix}")
-        if todo and not backup.exists():  # 2回目からは、最初の記録を残す
-            shutil.copy2(out, backup)
+        first = load_truth(backup)
+        if todo and frames.keys() - first.keys():  # 2回目からは、後で記録したコマだけを加え、最初の記録を残す
+            save_truth(backup, {**frames, **first})
     if start:
         todo = [p for p in todo if paths.index(p) >= [q.name for q in paths].index(start)]
     print(f"{len(paths)}枚のうち、{'見直すのは' if review is not None else '残り'}{len(todo)}枚。保存先: {out}")
     for i, p in enumerate(todo, 1):
         try:
             gray = encoded_gray(load_rgb(p))
+            size = [gray.shape[1], gray.shape[0]]
+            if review is not None and list(frames[p.name]["size"]) != size:
+                print(f"{p.name}: 写真の大きさが、記録したときと違います。前の記録は使えないので飛ばします"
+                      f"(記録し直すには --redo {p.name})")
+                continue
             m, _ = fit_lattice(gray)
         except FilmScanError as ex:
             print(f"{p.name}: {ex.user_message}。飛ばします")
@@ -282,7 +293,7 @@ def run(folder: Path, out: Path, redo: list[str], window: tuple[int, int], revie
             if review is not None:
                 print("続きから見直すには、--review に加えて --from", p.name)
             break
-        frames[p.name] = {"size": [gray.shape[1], gray.shape[0]], **a.marks}
+        frames[p.name] = {"size": size, **a.marks}
         save_truth(out, frames)
     else:
         print("すべて終わりました")
@@ -301,6 +312,8 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     if not a.folder.is_dir():
         ap.error(f"フォルダがありません: {a.folder}")
+    if a.redo and a.review is not None:
+        ap.error("--redo(記録し直す)と --review(前の記録を見直す)は、一緒に指定できません")
     try:
         return run(a.folder, a.out or a.folder / TRUTH_NAME, a.redo, tuple(a.window), a.review, a.start)
     except TruthError as ex:  # 読めない記録を上書きしない

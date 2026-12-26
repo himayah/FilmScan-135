@@ -424,28 +424,28 @@ def decide(L, u0, u1, c0, roll, near=None, info=None):
         z = refine_lr(L, u0, coarse(L, u0, u1, W=roll["W"])); agree = abs(sum(z[k]["pos"] + z[k]["bow"] for k in "LR") - mL - mR) / 2 < AGREE
     if roll["phi"] is not None and not doubt and not any("切り口" in w for w in why) and (small or not agree or conf != "HIGH"):      # 弱い縁と位置の疑いを、コマの間で確かめる
         vis = info.get("vis", WHOLE) if info else WHOLE; dark = []; by_end = lambda x, sg: sg * ((film[1] if sg > 0 else film[0]) - x) < END_BLUR
-        def pair(xs, sg):                            # 隣のコマの縁と合わせて測った縁と、それがこのコマ自身の線と食い違うか
-            z = [(*refine_pair(L, u0, x, roll["gap"], sg), x) for x in xs if not by_end(x, sg)] if roll["gap"] else []; z = max(z, key=lambda t: t[0], default=(0,)); return (z[1], disputed(L, u0, z[2], sg, z[1])) if z[0] >= PAIR_MIN else (None, False)
+        def pair(xs, sg):                            # 隣のコマの縁と合わせて測った縁、隣の縁が見えているか(和から自分の得点を引いて比べる)、このコマ自身の線と食い違うか
+            z = [(*refine_pair(L, u0, x, roll["gap"], sg), x) for x in xs if not by_end(x, sg)] if roll["gap"] else []; z = max(z, key=lambda t: t[0], default=(0,)); return (z[1], z[0] - z[1]["s"] >= WEAK, disputed(L, u0, z[2], sg, z[1])) if z[0] >= PAIR_MIN else (None, False, False)
         def only(c):                                 # 位相に合う位置のうち、間が素抜けになるのはここだけか
             if not dark: dark.extend(darkness(L, u0, u1, (max(film[0], vis[0]), min(film[1], vis[1])), roll["W"]))
             cs, d = dark; d = np.where(np.isnan(d), 9., d); z = np.abs((cs - c + 19) % 38 - 19); ph = np.min([np.abs(wrap(cs - v["phi"])) for v in ways], 0) < PHASE_TOL; return np.append(d[z <= CLEAR_TOL], 9).min() <= CLEAR_MAX and np.append(d[(z > 1) & ph], 9).min() >= DARK_MIN
         if conf == "REVIEW":                         # 左右とも弱い
-            c1 = phase_center(c["c"], ways); z = {k: pair([c1 + sg * roll["W"] / 2], sg) for k, sg in (("L", -1), ("R", 1))}; f = {k: z[k][0] or (raw[k] if raw[k]["s"] >= WEAK and not np.isfinite(lim[k]) else None) for k in "LR"}; how = {k: "測定" if f[k] is raw[k] else "推定" for k in "LR"}; ok = not (z["L"][1] or z["R"][1])
+            c1 = phase_center(c["c"], ways); z = {k: pair([c1 + sg * roll["W"] / 2], sg) for k, sg in (("L", -1), ("R", 1))}; f = {k: (z[k][0] if z[k][1] else None) if np.isfinite(lim[k]) else z[k][0] or (raw[k] if raw[k]["s"] >= WEAK else None) for k in "LR"}; how = {k: "測定" if f[k] is raw[k] else "推定" for k in "LR"}; ok = not (z["L"][2] or z["R"][2])
             for k, o, sg in (("L", "R", -1), ("R", "L", 1)):
                 if f[k] is None and f[o] is not None: x, y, m = guess(middle(f[o]), sg, roll, ways); f[k] = put(m, -f[o]["bow"], raw[k]["s"]); ok = ok and abs(x - y) <= INFER_TOL and not np.isfinite(lim[k])       # 切り口のある側では、縁が隠れているかもしれない
             if f["L"] and ok:
                 a, b = middle(f["L"]), middle(f["R"]); c1 = (a + b) / 2
-                if abs(b - a - roll["W"]) <= .8 and abs(c1 - phase_center(c1, ways)) < PHASE_TOL and only(c1): e.update(f); src.update(how); conf = "ESTIMATED"; why = ["左右の縁が弱いので、コマの間の素抜けで位置を確かめた"]
+                if abs(b - a - roll["W"]) <= WEAK_WIDTH and abs(c1 - phase_center(c1, ways)) < PHASE_TOL and only(c1): e.update(f); src.update(how); conf = "ESTIMATED"; why = ["左右の縁が弱いので、コマの間の素抜けで位置を確かめた"]
         for k, o, sg in (("L", "R", -1), ("R", "L", 1)):
             if conf == "ESTIMATED" and src[k] == "推定" and src[o] == "測定" and "反対側の縁" in why[0]:       # 片側を推定した。2通りの推定が食い違うときは、両方の近くを探す
-                x, y, m = guess(middle(e[o]), sg, roll, ways); z, bad = pair([x, y] if clash else [m], sg)
-                if z:
-                    e[k] = z; clash = None
-                    if bad and near is None: conf = "REVIEW"; why.append("隣のコマから決めた縁と違う所に、縁らしい線がある"); break
+                x, y, m = guess(middle(e[o]), sg, roll, ways); z, seen, bad = pair([x, y] if clash else [m], sg)
+                if seen: e[k] = z; clash = None
+                elif z: bad = abs(middle(z) - middle(e[k])) > PAIR_OWN     # 隣の縁が見えず、このコマの中の線だけで決まった位置は使わない。推定した位置と離れていれば、どちらが本当の縁か分からない
+                if bad and near is None and not clash: conf = "REVIEW"; why.append("ほかのコマから決めた縁と違う所に、縁らしい線がある"); break
         mL, mR = middle(e["L"]), middle(e["R"])
         if conf != "REVIEW" and (small or not agree) and only((mL + mR) / 2):
-            if not agree and abs(mR - mL - roll["W"]) <= WEAK_WIDTH: z = coarse(L, u0, u1, W=roll["W"], clear=dark[0][np.nan_to_num(dark[1], nan=9.) <= CLEAR_MAX]); agree = abs(z["c"] - (mL + mR) / 2) < AGREE and z["score"] - z["alt"] >= MARGIN_MIN
-            small = False
+            fit = abs(mR - mL - roll["W"]) <= WEAK_WIDTH; small = agree and not fit      # 片側の縁だけが外れていると、中心のずれは半分で間も合って見えるので、コマ長も確かめる
+            if not agree and fit: z = coarse(L, u0, u1, W=roll["W"], clear=dark[0][np.nan_to_num(dark[1], nan=9.) <= CLEAR_MAX]); agree = abs(z["c"] - (mL + mR) / 2) < AGREE and z["score"] - z["alt"] >= MARGIN_MIN
     if clash:                                        # どちらの推定が正しいか分からないので、コマ長だけで決めて要確認
         k, o, sg, x = clash
         if not any("切り口" in w for w in why): e[k] = put(x, -e[o]["bow"], e[k]["s"]); mL, mR = middle(e["L"]), middle(e["R"])

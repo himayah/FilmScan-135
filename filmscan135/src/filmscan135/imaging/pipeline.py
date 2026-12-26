@@ -37,7 +37,7 @@ RIGHT_INFERRED = "右辺は反対側の縁とロール値から推定"
 WEAK_EDGES = "左右の縁がどちらも弱い(ほぼ未露光・かぶり等)"
 WEAK_BUT_CLEAR = "左右の縁が弱いので、コマの間の素抜けで位置を確かめた"
 INFER_CONFLICT = "推定した縁の位置が、コマ長と位相で食い違う"
-OWN_LINE = "隣のコマから決めた縁と違う所に、縁らしい線がある"
+OWN_LINE = "ほかのコマから決めた縁と違う所に、縁らしい線がある"
 NO_WIDTH = "ロールのコマ長を測れていないので、推定した縁を信じられない"
 SMALL_MARGIN = "次点の位置と得点差が小さい"
 DISAGREE = "単独判定とロール位相を使った判定が異なる"
@@ -137,10 +137,10 @@ def decide(a: FrameAnalysis, roll: RollValues, s: FrameSettings) -> FrameDecisio
             if found := gap.settle_weak(*measured, c.center):
                 left, right = found
                 conf, reasons, review = Confidence.ESTIMATED, [WEAK_BUT_CLEAR], []
-        elif found := gap.measure_inferred(left, right):
-            left, right, disputed = found
-            clash = False
-            if disputed and near is None:
+        else:
+            left, right, settled, disputed = gap.measure_inferred(left, right)
+            clash = clash and not settled
+            if disputed and near is None and not clash:
                 review.append(OWN_LINE)
         if not review:
             unsure = gap.settle_doubts(left, right, unsure)
@@ -298,29 +298,36 @@ class _Gap:
         """フィルムの切り口に近く、塗りつぶされて見えない"""
         return sign * (self.a.film[sign > 0] - u) < C.END_BLUR
 
-    def _beside_neighbor(self, starts: tuple[float, ...], sign: int) -> tuple[EdgeCurve | None, bool]:
-        """starts の周りで、隣のコマの縁と間の幅も使って測った縁と、それがこのコマ自身の線と食い違うか。
+    def _beside_neighbor(self, starts: tuple[float, ...], sign: int) -> tuple[EdgeCurve | None, bool, bool]:
+        """starts の周りで、隣のコマの縁と間の幅も使って測った縁。(縁, 隣の縁が見えているか, このコマ自身の線と食い違うか)
 
-        はっきりしなければ、縁は None
+        はっきりしなければ、縁は None。隣の縁が見えていなければ、このコマの中の線だけで決まった位置で、
+        本当の縁とは限らない
         """
         starts = [at for at in starts if not self._at_end(at, sign)]
         if self.roll.gap is None or not starts:
-            return None, False
+            return None, False, False
         found = [(*refine_pair(self.strip, self.a.u0, at, self.roll.gap, sign), at) for at in starts]
         score, e, at = max(found, key=lambda q: q[0])
         if score < C.PAIR_MIN:
-            return None, False
-        return e, is_disputed(self.strip, self.a.u0, at, sign, e)
+            return None, False, False
+        seen = score - e.score >= C.WEAK  # 和から自分の得点を引くと、隣の縁の得点
+        return e, seen, is_disputed(self.strip, self.a.u0, at, sign, e)
 
-    def measure_inferred(self, left: EdgeCurve, right: EdgeCurve) -> tuple[EdgeCurve, EdgeCurve, bool] | None:
-        """反対側から推定した縁を、隣のコマの縁から決め直す。できなければ None。最後の値は、このコマ自身の線と食い違うか"""
-        if left.source is EdgeSource.INFERRED:
-            e, disputed = self._beside_neighbor(self._starts(left, right, -1), -1)
-            return (e, right, disputed) if e else None
-        if right.source is EdgeSource.INFERRED:
-            e, disputed = self._beside_neighbor(self._starts(right, left, 1), 1)
-            return (left, e, disputed) if e else None
-        return None
+    def measure_inferred(self, left: EdgeCurve, right: EdgeCurve) -> tuple[EdgeCurve, EdgeCurve, bool, bool]:
+        """反対側から推定した縁を、隣のコマの縁から決め直す。(左, 右, 決め直したか, このコマ自身の線と食い違うか)
+
+        隣の縁が見えず、このコマの中の線だけで決まった位置は使わない。それが推定した位置と離れていれば、
+        どちらが本当の縁か分からない
+        """
+        sides = {-1: left, 1: right}
+        for sign, e in sides.items():
+            if e.source is EdgeSource.INFERRED:  # 多くても片側だけ
+                found, seen, disputed = self._beside_neighbor(self._starts(e, sides[-sign], sign), sign)
+                if seen:
+                    return *((found, right) if sign < 0 else (left, found)), True, disputed
+                return left, right, False, found is not None and abs(found.mid - e.mid) > C.PAIR_OWN_TOL
+        return left, right, False, False
 
     def _starts(self, e: EdgeCurve, other: EdgeCurve, sign: int) -> tuple[float, ...]:
         """推定した縁 e を探し直す位置。2通りの推定が食い違うときは、その両方"""
@@ -328,17 +335,21 @@ class _Gap:
         return guesses if abs(guesses[0] - guesses[1]) > C.INFER_TOL else (e.mid,)
 
     def settle_weak(self, left: EdgeCurve, right: EdgeCurve, center: float) -> tuple[EdgeCurve, EdgeCurve] | None:
-        """左右とも弱いコマの縁。位相に合う位置のうち、間が素抜けになるのがここだけなら信じる。だめなら None"""
+        """左右とも弱いコマの縁。位相に合う位置のうち、間が素抜けになるのがここだけなら信じる。だめなら None。
+
+        片側の縁だけが外れていても、間は素抜けに見えるので、コマ長も確かめる
+        """
         width = self.roll.width
         middle = _phase_center(center, self.ways)
         sides = {}
         for e, sign in ((left, -1), (right, 1)):
-            # 切り口のある側では、縁が切り口に隠れて、内側の別の線を拾っているかもしれない
-            own = e if e.score >= C.WEAK and not np.isfinite(self.a.film[sign > 0]) else None
-            found, disputed = self._beside_neighbor((middle + sign * width / 2,), sign)
+            found, seen, disputed = self._beside_neighbor((middle + sign * width / 2,), sign)
             if disputed:  # 隣のコマとこのコマのどちらが正しいか分からない
                 return None
-            sides[sign] = found or own
+            if np.isfinite(self.a.film[sign > 0]):  # 縁が切り口に隠れて、内側の別の線を拾っているかもしれない
+                sides[sign] = found if seen else None
+            else:
+                sides[sign] = found or (e if e.score >= C.WEAK else None)
         for e, sign in ((left, -1), (right, 1)):
             if sides[sign] is None:
                 if sides[-sign] is None:
@@ -348,7 +359,7 @@ class _Gap:
                     return None
         left, right = sides[-1], sides[1]
         center = (left.mid + right.mid) / 2
-        sure = (abs(right.mid - left.mid - width) <= C.WIDTH_TOL
+        sure = (abs(right.mid - left.mid - width) <= C.WEAK_WIDTH
                 and abs(center - _phase_center(center, self.ways)) < C.PHASE_TOL
                 and self._only_place(center))
         return (left, right) if sure else None
@@ -356,18 +367,21 @@ class _Gap:
     def settle_doubts(self, left: EdgeCurve, right: EdgeCurve, doubts: list[str]) -> list[str]:
         """次点との差と、単独判定との食い違いのうち、間を調べても残るもの。
 
-        食い違いは位相の方が誤っているしるしかもしれないので、間が素抜けになる位置の中から、位相を使わずに探し直す。
-        片側の縁だけが外れていると、中心のずれは半分になって見逃すので、コマ長も確かめる
+        片側の縁だけが外れていると、中心のずれは半分になって見逃すので、どちらの疑いでもコマ長を確かめる。
+        食い違いは位相の方が誤っているしるしかもしれないので、間が素抜けになる位置の中から、位相を使わずに探し直す
         """
         center = (left.mid + right.mid) / 2
         if not doubts or not self._only_place(center):
             return doubts
+        wide = abs(right.mid - left.mid - self.roll.width) > C.WEAK_WIDTH
         if DISAGREE in doubts:
-            if abs(right.mid - left.mid - self.roll.width) > C.WEAK_WIDTH:
+            if wide:
                 return [DISAGREE]
             c = coarse(self.strip, self.a.u0, self.a.u1, widths=_roll_widths(self.roll.width), allowed=self._clear_at)
             if abs(c.center - center) >= C.AGREE or c.margin < C.MARGIN_MIN:
                 return [DISAGREE]
+        elif wide:
+            return doubts
         return []
 
 

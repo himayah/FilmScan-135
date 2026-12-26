@@ -4,8 +4,8 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from film import BASE, Film, analysis, film_map, ln_strip, solo, u_to_px
-from test_decide import AUTO, ESTIMATED, INFERRED, MEASURED, PLACEHOLDER, REVIEW, errors, roll, side_errors, sources
+from film import BASE, PPM, Film, analysis, film_map, ln_strip, solo, u_to_px
+from test_decide import AUTO, ESTIMATED, HIGH, INFERRED, MEASURED, PLACEHOLDER, REVIEW, errors, roll, side_errors, sources
 from test_film_end import cut_film
 from test_roll import roll_of
 
@@ -231,6 +231,52 @@ def test_inferred_edge_follows_the_neighbor(side):
     assert errors(near, f)[:2].max() < 0.18 < errors(far, f)[:2].max()
 
 
+def own_line(inside: float) -> tuple[Film, np.ndarray]:
+    """左の縁が見えず、隣のコマもない。本当の縁の inside mm だけ内側に、像の中の弱い線がある"""
+    f = replace(ONE_SIDE, neighbors=False)
+    strip = ln_strip(f)
+    u = f.u[0] + (np.arange(strip.shape[1]) + 0.5) / PPM
+    x = f.center - f.width / 2 + inside
+    strip[:, (u > x - 0.35) & (u <= x)] += 0.03
+    return f, strip
+
+
+@pytest.mark.parametrize("inside", [0.9, 1.0])
+@pytest.mark.parametrize("shift, conf, reasons", [
+    (0.0, ESTIMATED, (P.LEFT_INFERRED,)), (0.31, REVIEW, (P.LEFT_INFERRED, P.INFER_CONFLICT))])
+def test_own_weak_line_is_not_a_neighbor(reference, inside, shift, conf, reasons):
+    """コマ長が合わないので捨てた弱い線を、隣のコマの縁が見えないのに「隣から決めた縁」として拾い直さない。
+
+    位相が shift だけ違うと、位相から推定した縁は2倍ずれ、そこから探すと弱い線に届く
+    """
+    f, strip = own_line(inside)
+    a, r = analysis(f, strip=strip), roll(phi=f.center + shift, gap=GAP)
+    left, line = f.center - f.width / 2, a.box0.left
+    assert C.WEAK <= line.score < C.STRONG and abs(line.mid - left - inside) < 0.1  # 弱い線を見つけている
+    score, e = refine_pair(strip, f.u[0], left + 2 * shift, GAP, -1)
+    assert (score >= C.PAIR_MIN) == (shift > 0) and score - e.score < C.WEAK  # 届けば、このコマの線だけで和が足りる
+    d = decide(a, r, AUTO)
+    assert (d.confidence, d.reasons) == (conf, reasons)
+    assert side_errors(d, f) < 0.1
+    same_as_reference(reference, a, r, d)
+
+
+def test_own_weak_line_against_the_inference(reference):
+    """本当の縁が弱く、ロール値が狂っていて、推定した縁が0.6mm外れている。隣のコマの縁は見えない。
+
+    弱い線の方が正しいとも限らないので、その位置は使わないが、食い違いは要確認にする
+    """
+    f = Film(left_step=0.3, wave=0.6, neighbors=False)
+    a, r = analysis(f), roll(phi=f.center + 0.3, width=36.0, width_sd=0.4, gap=GAP)
+    assert C.PAIR_MIN < a.box0.left.score < C.STRONG
+    d = decide(a, r, AUTO)
+    assert (d.confidence, d.reasons) == (REVIEW, (P.LEFT_INFERRED, P.OWN_LINE))
+    assert d.box.left.source is INFERRED and errors(d, f)[0] > 0.5
+    same_as_reference(reference, a, r, d)
+    d = decide(a, r, FrameSettings(center_px=u_to_px(film_map(), f.center)))  # 手で位置を決めたコマでは問わない
+    assert (d.confidence, d.reasons) == (ESTIMATED, (P.LEFT_INFERRED,))
+
+
 def test_inferred_edge_with_an_own_line(monkeypatch):
     """隣のコマから決めた縁と違う所に、このコマ自身の線がある。手で位置を決めたコマでは問わない"""
     a, r = analysis(ONE_SIDE), roll(gap=GAP)
@@ -272,6 +318,19 @@ def test_thin_picture_with_an_own_line(reference, side, by, conf):
     assert q["conf"] == conf.name
 
 
+@pytest.mark.parametrize("side, by", [(-1, 0.5), (1, 0.7)])
+@pytest.mark.parametrize("neighbors, gap", [(True, None), (True, GAP), (False, GAP)],
+                         ids=["間の幅が不規則", "隣のコマも薄い", "隣のコマがない"])
+def test_thin_picture_with_one_wrong_edge(reference, side, by, neighbors, gap):
+    """像の端が本当の縁の内側にある(画面の端が黒い)。隣のコマからは分からないので、コマ長で気づく"""
+    f = ends_early(replace(THIN, neighbors=neighbors), side, by)
+    a, r = analysis(f), roll(gap=gap)
+    assert max(a.box0.left.score, a.box0.right.score) < C.STRONG
+    d = decide(a, r, AUTO)
+    assert d.confidence is REVIEW and P.WEAK_EDGES in d.reasons
+    same_as_reference(reference, a, r, d)
+
+
 def test_unexposed_frame_needs_review():
     """ほとんど何も写っていなければ、どこも素抜けに見えるので決められない"""
     d = decide(analysis(replace(THIN, density=0.004)), roll(gap=GAP), AUTO)
@@ -299,6 +358,19 @@ def test_thin_picture_at_the_film_end(side, distance, confirmed):
     assert (d.confidence is ESTIMATED) == confirmed and (not confirmed or side_errors(d, f) < 0.15)
 
 
+@pytest.mark.parametrize("side", [-1, 1])
+@pytest.mark.parametrize("distance", [0.5, 0.8])
+def test_own_line_at_the_film_end(reference, side, distance):
+    """切り口のある側で、隣のコマの縁が見えない。このコマの中の線だけで決まった位置は、信じない"""
+    f = ends_early(replace(cut_film(side, distance), density=0.03, wave=0.6), side, 0.35)  # コマ長では気づかない
+    a, r = analysis(f), roll(gap=GAP)
+    e = a.box0.left if side < 0 else a.box0.right
+    assert C.PAIR_MIN < e.score < C.STRONG and np.isfinite(a.film[side > 0])
+    d = decide(a, r, AUTO)
+    assert d.confidence is REVIEW and P.WEAK_EDGES in d.reasons
+    same_as_reference(reference, a, r, d)
+
+
 # ---------------------------------------------------------------- 位置の疑い
 
 
@@ -310,11 +382,11 @@ def test_solo_disagreement_is_settled_by_the_gaps():
     assert errors(d, ONE_SIDE).max() < 0.05
 
 
-def doubts_of(f: Film, center: float, r, longer: float = 0.0) -> list[str]:
+def doubts_of(f: Film, center: float, r, longer: float = 0.0, doubts=(P.SMALL_MARGIN, P.DISAGREE)) -> list[str]:
     """longer: 右の縁だけを外へずらす量"""
     a = analysis(f)
     left, right = (solo("a", center).box0.left, edge(center + f.width / 2 + longer))
-    return P._Gap(a.strip.astype(np.float32), a, r, [r]).settle_doubts(left, right, [P.SMALL_MARGIN, P.DISAGREE])
+    return P._Gap(a.strip.astype(np.float32), a, r, [r]).settle_doubts(left, right, list(doubts))
 
 
 def test_doubts_are_settled_only_where_the_gaps_are_clear():
@@ -330,6 +402,28 @@ def test_disagreement_stays_when_one_edge_is_wrong():
     """片側の縁だけが外れていると、中心のずれは半分なので、間も中心も合って見える。コマ長で気づく"""
     assert doubts_of(THIN, 1.0, roll(), longer=0.35) == []
     assert doubts_of(THIN, 1.0, roll(), longer=0.45) == [P.DISAGREE]
+
+
+@pytest.mark.parametrize("longer, left", [(-0.45, [P.SMALL_MARGIN]), (-0.35, []), (0.35, []), (0.45, [P.SMALL_MARGIN])])
+def test_small_margin_stays_when_one_edge_is_wrong(longer, left):
+    """単独判定と食い違っていなくても、コマ長を確かめる"""
+    assert doubts_of(THIN, 1.0, roll(), longer=longer, doubts=[P.SMALL_MARGIN]) == left
+
+
+@pytest.mark.parametrize("by, left_gap, right_gap, density", [
+    (0.0, 0.4, 2.0, 0.25), (0.5, 0.4, 2.5, 0.25), (0.7, 0.3, 1.6, 0.06), (1.0, 0.4, 2.0, 0.25)])
+def test_wrong_edge_with_a_small_margin(reference, by, left_gap, right_gap, density):
+    """右の縁が、はっきりした線(黒い被写体の端)へ by mm だけ内側にずれ、隣の位置にも似た素抜けがある"""
+    true = Film()
+    lo, hi = true.center - true.width / 2, true.center + true.width / 2
+    f = Film(center=true.center + C.PITCH / 2, width=true.width + C.PITCH, neighbors=False, wave=0.6, density=density,
+             clear=((lo + C.PITCH - left_gap, lo + C.PITCH), (hi - by, hi + right_gap)))
+    a, r = analysis(f), roll()
+    assert P.coarse(a.strip.astype(np.float32), *f.u, [r.phi]).margin < C.MARGIN_MIN
+    d = decide(a, r, AUTO)
+    assert (d.confidence, d.reasons) == ((REVIEW, (P.SMALL_MARGIN,)) if by else (HIGH, ()))
+    assert errors(d, true)[:2] == pytest.approx([0, by], abs=0.06)  # 枠は、内側の線のまま
+    same_as_reference(reference, a, r, d)
 
 
 def test_disagreement_stays_when_the_second_search_disagrees(monkeypatch):
@@ -355,6 +449,18 @@ def for_reference(r):
                 n=r.n_frames)
 
 
+def same_as_reference(reference, a, r, d, near=None):
+    """判定、理由、左右の縁が、参照実装と同じ"""
+    q = reference.decide(a.strip.astype(np.float32), a.u0, a.u1, dict(c=a.coarse_c), for_reference(r), near=near,
+                         info=dict(vis=a.visible, film=a.film, rms=0.01, shear=0.2))
+    assert (d.confidence.name, " / ".join(d.reasons) or "四辺とも整合") == (
+        q["conf"], " / ".join(w.split("(0.")[0] for w in q["why"].split(" / "))), r
+    for k, e in zip("LR", (d.box.left, d.box.right)):
+        v = q["edges"][k]
+        assert (e.pos, e.tilt, e.bow, e.score) == pytest.approx((v["pos"], v["tilt"], v["bow"], v["s"]), abs=1e-5), r
+        assert {"測定": MEASURED, "推定": INFERRED, "仮置き": PLACEHOLDER}[q["src"][k]] is e.source, r
+
+
 @pytest.mark.parametrize("seed", range(30))
 def test_same_as_reference(reference, seed):
     """薄い像、片側だけ弱い縁、狂ったロール値を、いろいろに組み合わせる"""
@@ -374,14 +480,7 @@ def test_same_as_reference(reference, seed):
         strip = a.strip.astype(np.float32)
         near = f.center + 0.2 if g.random() < 0.2 else None
         d = decide(a, r, FrameSettings(center_px=near and u_to_px(a.map, near)))
-        q = reference.decide(strip, *f.u, dict(c=a.coarse_c), for_reference(r), near=near,
-                             info=dict(vis=f.u, film=a.film, rms=0.01, shear=0.2))
-        assert (d.confidence.name, " / ".join(d.reasons) or "四辺とも整合") == (
-            q["conf"], " / ".join(w.split("(0.")[0] for w in q["why"].split(" / "))), (f, r)
-        for k, e in zip("LR", (d.box.left, d.box.right)):
-            v = q["edges"][k]
-            assert (e.pos, e.tilt, e.bow, e.score) == pytest.approx((v["pos"], v["tilt"], v["bow"], v["s"]), abs=1e-5), (f, r)
-            assert {"測定": MEASURED, "推定": INFERRED, "仮置き": PLACEHOLDER}[q["src"][k]] is e.source, (f, r)
+        same_as_reference(reference, a, r, d, near)
         widths = reference.gap_widths(strip, f.u[0], f.u, q0 := reference.refine_lr(strip, f.u[0], dict(c=f.center, W=f.width)))
         left, right = (replace(d.box.left, pos=q0[k]["pos"], bow=q0[k]["bow"], score=q0[k]["s"]) for k in "LR")
         assert gap_widths(strip, f.u[0], f.u, left, right) == pytest.approx(tuple(widths), abs=1e-6)
