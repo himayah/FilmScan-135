@@ -109,6 +109,42 @@ def test_edge_overlapping_the_end_is_inferred(side, distance):
 
 
 @pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("distance, longer", [(0.0, 0.55), (0.1, 0.70)])
+def test_hidden_edge_of_a_longer_frame(side, distance, longer):
+    """ロールのコマ長から推定した位置は、切り口から離れている。そこに縁が見えないなら、縁は切り口に隠れている"""
+    f = cut_film(side, distance)
+    d = decide(analysis(f), replace(ROLL, width=f.width - longer), FrameSettings())
+    assert lr_errors(d, f).max() > 0.3  # この試験が、推定の外れる条件を作れていること
+    assert d.confidence is REVIEW and P.END_HIDDEN in d.reasons
+
+
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("distance", [-0.2, 0.0, 0.2])
+@pytest.mark.parametrize("longer", [0.4, 0.55, 0.7])
+def test_longer_frame_is_never_wrong_without_review(side, distance, longer):
+    f = cut_film(side, distance)
+    d = decide(analysis(f), replace(ROLL, width=f.width - longer), FrameSettings())
+    goal = [f.center - f.width / 2, f.center + f.width / 2]
+    goal[side > 0] += side * min(distance, 0)  # 切り口がコマの内側なら、切り口が正しい端
+    error = np.abs([d.box.left.mid - goal[0], d.box.right.mid - goal[1]]).max()
+    assert d.confidence is REVIEW or error < 0.25
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_inferred_from_an_edge_beside_the_end(side):
+    """反対側の縁が見えず、切り口のある側の線から推定する。その線が像の中のもので、本当の縁は隠れているかもしれない"""
+    edge = 1.0 + side * 36.9 / 2
+    band = tuple(sorted((edge - side * 0.8, edge - side * 0.2)))  # 縁の内側にある、未露光と同じ明るさの帯
+    far = {"left_step" if side > 0 else "right_step": 0.0}
+    whole, cut = Film(light=LIGHT, clear=(band,), **far), cut_film(side, -0.1, clear=(band,), **far)
+    d = decide(analysis(whole), ROLL, FrameSettings())
+    assert d.confidence is ESTIMATED and lr_errors(d, whole).max() < 0.05  # 切り口がなければ、本当の縁から推定できる
+    d = decide(analysis(cut), ROLL, FrameSettings())
+    assert lr_errors(d, cut).min() > 0.3
+    assert d.confidence is REVIEW and P.END_HIDDEN in d.reasons
+
+
+@pytest.mark.parametrize("side", SIDES)
 def test_frame_cut_in_the_middle(side):
     d = decide(analysis(cut_film(side, -1.0)), ROLL, FrameSettings())
     assert d.confidence is REVIEW and P.FILM_CUT in d.reasons
@@ -131,9 +167,10 @@ def test_both_ends_overlap():
     assert d.confidence is REVIEW
 
 
-def settle(side, near, far, ends):
+def settle(side, near, far, ends, far_source=EdgeSource.MEASURED):
     """切り口に近い縁の規則だけを試す。near=(位置, 得点) は side 側の縁、ends は (その側, 反対側) の切り口。右側として書く"""
-    a, b = (EdgeCurve(side * u, 0.0, 0.0, score, EdgeSource.MEASURED) for u, score in (far, near))
+    a, b = (EdgeCurve(side * u, 0.0, 0.0, score, source)
+            for (u, score), source in ((far, far_source), (near, EdgeSource.MEASURED)))
     limits = [side * x for x in ends]
     left, right, inferred, doubts = P._settle_film_end(*((a, b) if side > 0 else (b, a)), 36.9,
                                                        tuple(limits[::-1] if side > 0 else limits))
@@ -156,6 +193,43 @@ def test_edge_is_not_inferred_from_one_at_the_other_end(side):
     e, inferred, doubts = settle(side, (19.95, 0.1), (-17.0, 0.9), (20.0, -17.2))
     assert (e.source, e.mid, inferred) == (EdgeSource.MEASURED, side * 19.95, [])
     assert doubts == [P.END_DISAGREE]
+
+
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("far, source, expected", [
+    ((-17.2, 0.29), EdgeSource.MEASURED, []), ((-17.2, 0.9), EdgeSource.PLACEHOLDER, []),
+    ((-17.2, 0.9), EdgeSource.INFERRED, [P.END_HIDDEN])])  # この側の縁から推定した値。この側に切り口があるので要確認
+def test_only_a_clear_measured_edge_is_a_base(side, far, source, expected):
+    """反対側の縁が弱いときや、測定値でないときは、推定のもとにしない"""
+    assert settle(side, (19.95, 0.1), (-17.2, 0.30), (20.0, -np.inf))[1] == [at_end(side)]  # 確かな測定値なら、もとにする
+    e, inferred, doubts = settle(side, (19.95, 0.1), far, (20.0, -np.inf), source)
+    assert (e.source, e.mid, inferred, doubts) == (EdgeSource.MEASURED, side * 19.95, [], expected)
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_weak_edge_where_the_end_does_not_hide_it(side):
+    """推定した位置が切り口から0.35mm以上離れているのに、縁がはっきり見えないときは要確認。弱い線は像の中のものかもしれない"""
+    far = (-17.2, 0.9)  # 推定は 19.70
+    for score, end, doubts in ((0.29, 20.06, [P.END_HIDDEN]), (0.0, 20.06, [P.END_HIDDEN]), (0.30, 20.06, []),
+                               (0.29, np.inf, [])):  # 最後は、切り口が写っていない場合
+        e, inferred, found = settle(side, (19.70, score), far, (end, -np.inf))
+        assert (e.source, inferred, found) == (EdgeSource.MEASURED, [], doubts), (score, end)
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_inferred_edge_stays_in_the_covered_part(side):
+    """見えない縁は、塗りつぶした所(切り口の内側0.2mm)か、その外にある"""
+    for far, expected in ((-17.2, 19.80), (-17.0, 19.90), (-16.7, 20.0)):  # 推定は 19.70、19.90、20.20
+        e, inferred, doubts = settle(side, (19.95, 0.0), (far, 0.9), (20.0, -np.inf))
+        assert (inferred, doubts) == ([at_end(side)], [])
+        assert e.mid == pytest.approx(side * expected)
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_base_with_its_own_end_needs_review(side):
+    """1コマだけの切れ端。もとにした縁が切り口から離れていても、本物とは限らない"""
+    e, inferred, doubts = settle(side, (19.95, 0.1), (-17.0, 0.9), (20.0, -18.0))
+    assert (e.source, inferred, doubts) == (EdgeSource.INFERRED, [at_end(side)], [P.END_HIDDEN])
 
 
 def test_light_beyond_the_end_does_not_change_the_tone(tmp_path):
@@ -190,8 +264,9 @@ def test_photo_with_an_end(tmp_path, angle):
 def test_same_as_reference(reference, side, distance):
     """元の76枚には切り口が写っていないので、合成した帯で参照実装と比べる"""
     g = np.random.default_rng(int(10 * distance) + 100 * side + 200)
-    for near_step, longer in ((1, 0), (1, 0.55), (0.2, 0)):  # はっきりした縁 / ほかのコマと長さが違う / 弱い縁
-        steps = dict(left_step=near_step) if side < 0 else dict(right_step=near_step)
+    # はっきりした縁 / ほかのコマより短い / 弱い縁 / 反対側の縁が見えない / ほかのコマより長い
+    for near_step, longer, far_step in ((1, 0, 1), (1, 0.55, 1), (0.2, 0, 1), (1, 0, 0), (1, -0.55, 1)):
+        steps = dict(zip(("left_step", "right_step")[::-side], (far_step, near_step)))
         f = cut_film(side, distance, slant=float(g.uniform(-0.3, 0.3)), center=float(g.uniform(-2, 2)),
                      density=float(g.choice([0.06, 0.12, 0.6])), **steps)
         s = ln_strip(f)

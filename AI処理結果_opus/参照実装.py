@@ -354,13 +354,16 @@ def decide(L, u0, u1, c0, roll, near=None, info=None):
     for k, o, sg in (("L", "R", -1), ("R", "L", 1)):  # 切り口と重なる縁は塗りつぶされて見えないので、反対側の縁とコマ長から決める
         if s0[o] != "測定" or e0[o]["s"] < STRONG: continue
         x = mid[o] + sg * roll["W"]; over = sg * (x - lim[k]); off = abs(mid[k] - x)
-        if over <= -END_BLUR: continue
+        if over <= -END_BLUR:                        # 推定した位置は切り口から離れているので、そこに縁があれば測れる
+            if np.isfinite(lim[k]) and e0[k]["s"] < STRONG: doubt.append("コマの縁がフィルムの切り口に隠れている疑いがある")
+            continue
         if over > END_OVER: doubt.append("コマの途中でフィルムが切れている")
         elif not clear(o, -sg): doubt.append("フィルムの切り口の近くで、縁の位置がコマ長と合わない")
         elif clear(k, sg) and e0[k]["s"] >= STRONG: doubt += ["フィルムの切り口の近くで、縁の位置がコマ長と合わない"] if off > WEAK_WIDTH else []
         elif not (clear(k, sg) and e0[k]["s"] >= WEAK and off < END_NEAR):
-            x = sg * min(sg * x, sg * lim[k]); b = e0[o]["bow"]; e[k] = dict(pos=x + b, tilt=0., bow=-b, s=e0[k]["s"]); src[k] = "推定"
+            x = lim[k] + sg * min(max(over, -END_RIM), 0.); b = e0[o]["bow"]; e[k] = dict(pos=x + b, tilt=0., bow=-b, s=e0[k]["s"]); src[k] = "推定"
             conf = "ESTIMATED"; why = [w for w in why if "切り口" in w] + [f"{'左' if k == 'L' else '右'}辺はフィルムの切り口と重なるので、反対側とロールのコマ長から推定"]
+    if any(src[k] == "推定" and np.isfinite(lim[o]) for k, o in ("LR", "RL")): doubt.append("コマの縁がフィルムの切り口に隠れている疑いがある")   # もとにした縁が本物でないかもしれない
     if doubt: conf = "REVIEW"; why += list(dict.fromkeys(doubt))
     if margin < MARGIN_MIN: conf = "REVIEW"; why.append(f"次点の位置と得点差が小さい({margin:.2f})")
     if not agree: conf = "REVIEW"; why.append("単独判定とロール位相を使った判定が異なる")

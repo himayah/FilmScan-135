@@ -40,6 +40,7 @@ LEFT_AT_END = "左辺はフィルムの切り口と重なるので、反対側�
 RIGHT_AT_END = "右辺はフィルムの切り口と重なるので、反対側とロールのコマ長から推定"
 FILM_CUT = "コマの途中でフィルムが切れている"
 END_DISAGREE = "フィルムの切り口の近くで、縁の位置がコマ長と合わない"
+END_HIDDEN = "コマの縁がフィルムの切り口に隠れている疑いがある"
 WEAK_AND_WIDTH = "片側の縁が弱く、コマ長がほかのコマと違う"
 TB_FROM_ROLL = "上下辺ともロール値"
 NO_PHASE = "ロールの基準を求められない"
@@ -173,7 +174,8 @@ def _settle_film_end(left: EdgeCurve, right: EdgeCurve, width: float, film: tupl
     """切り口と重なる縁を、反対側の縁とコマ長から決める。(左, 右, 推定した理由, 要確認の理由)
 
     切り口より外は塗りつぶしてあるので、重なった縁は見えない。切り口から離れて測れている縁は置き換えない
-    (フォルダの中にコマ長の違うコマがあると、推定の方が外れるため)
+    (フォルダの中にコマ長の違うコマがあると、推定の方が外れるため)。
+    切り口のある側の縁を確かめられないまま、その側や反対側を推定した枠は、要確認にする
     """
     sides = ((left, right, -1, film), (right, left, 1, film[::-1]))
     settled, inferred, doubts = [left, right], [], []
@@ -186,7 +188,9 @@ def _settle_film_end(left: EdgeCurve, right: EdgeCurve, width: float, film: tupl
             continue
         expected = other.mid + sign * width
         over = sign * (expected - limit)  # 切り口から外へ出た量
-        if over <= -C.END_BLUR:
+        if over <= -C.END_BLUR:  # 推定した位置は切り口から離れているので、そこに縁があれば測れる
+            if np.isfinite(limit) and e.score < C.STRONG:
+                doubts.append(END_HIDDEN)
             continue
         if over > C.END_OVER:
             doubts.append(FILM_CUT)
@@ -196,9 +200,13 @@ def _settle_film_end(left: EdgeCurve, right: EdgeCurve, width: float, film: tupl
             if abs(e.mid - expected) > C.WEAK_WIDTH:
                 doubts.append(END_DISAGREE)
         elif not (clear(e, sign, limit) and e.score >= C.WEAK and abs(e.mid - expected) < C.END_NEAR):
-            u = sign * min(sign * expected, sign * limit)  # フィルムの外には出さない
+            # フィルムの外には出さない。塗りつぶした所より内側にも置かない(そこにあれば見える)
+            u = limit + sign * min(max(over, -C.END_RIM), 0.0)
             settled[i] = EdgeCurve(u + other.bow, 0.0, -other.bow, e.score, EdgeSource.INFERRED)
             inferred.append(LEFT_AT_END if sign < 0 else RIGHT_AT_END)
+    for e, far_limit in zip(settled, film[::-1]):  # もとにした縁が本物でなく、本物は切り口に隠れているかもしれない
+        if e.source is EdgeSource.INFERRED and np.isfinite(far_limit):
+            doubts.append(END_HIDDEN)
     return settled[0], settled[1], inferred, list(dict.fromkeys(doubts))
 
 
