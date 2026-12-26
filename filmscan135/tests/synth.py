@@ -34,6 +34,7 @@ class Scene:
     picture: tuple[float, float] = (85.0, 30.0)  # 像の明るさと、模様の振れ幅
     pinch_mm: float = 0.0  # 左右の辺の弓なり。辺の中央が内側へ入る量
     clear_bands: tuple[tuple[float, float], ...] = ()  # 像の中の、未露光と同じ明るさの帯(コマの中心からの u)
+    ends: tuple[float, float] = (-np.inf, np.inf)  # フィルムの切り口の u。外はライトボックスだけ
     truth: "Truth" = field(init=False)
 
     def __post_init__(self):
@@ -104,7 +105,7 @@ def render(s: Scene) -> np.ndarray:
     hole = cover(_box(u - i * PITCH, v - row * ROW_GAP, HOLE_L, HOLE_W, 0.5))
     for hi, hr in s.hidden:
         hole[(i == hi) & (row == hr)] = 0
-    outside = cover(np.minimum(v + FILM_EDGE, ROW_GAP + FILM_EDGE - v))
+    outside = cover(np.minimum(np.minimum(v + FILM_EDGE, ROW_GAP + FILM_EDGE - v), np.minimum(u - s.ends[0], s.ends[1] - u)))
     img += np.maximum(hole, outside) * (BACKLIGHT - img)
     img *= 1 + s.light * np.linspace(-1, 1, w, dtype=np.float32)
     img += np.random.default_rng(0).normal(0, s.noise, img.shape).astype(np.float32)

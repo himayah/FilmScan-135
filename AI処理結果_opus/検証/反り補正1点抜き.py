@@ -25,7 +25,7 @@ def one(p):
         k=np.arange(len(mm))!=j; o.append([np.hypot(*(fit(mm[k],q[k],b)(mm[j:j+1])[0]-q[j]))/i['px_per_mm'] for b in (0,1)])
     return np.array(o)
 if __name__=='__main__':
-    F=sorted(Path(R+'Samples').rglob('*.HEIC'))
+    F=m.sample_paths(R+'Samples')
     with Pool(12) as po: O=po.map(one,F,1)
     a=np.concatenate(O); print('1点抜き誤差mm 射影のみ 中央値%.3f 95%%%.3f 最大%.3f / 反り込み 中央値%.3f 95%%%.3f 最大%.3f n=%d'%(*[f(a[:,0]) for f in(np.median,lambda x:np.percentile(x,95),max)],*[f(a[:,1]) for f in(np.median,lambda x:np.percentile(x,95),max)],len(a)))
     z=np.array([np.median(x,0) for x in O]); print('反り込みの方が良い画像',(z[:,1]<z[:,0]).sum(),'/',len(z))

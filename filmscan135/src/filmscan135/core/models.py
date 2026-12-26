@@ -101,11 +101,12 @@ class FrameAnalysis:
     u0: float | None
     u1: float | None  # 写っている長手方向の範囲(コマの高さの中央で)
     visible: tuple[float, float] | None  # コマの高さ全体が写っている長手方向の範囲
-    strip: np.ndarray | None  # 検出用の帯 float16、40px/mm。階調の計算には使わない
+    strip: np.ndarray | None  # 検出用の帯 float16、40px/mm。切り口より外は塗りつぶしてある。階調の計算には使わない
     coarse_c: float | None
     coarse_margin: float | None
     box0: FrameBox | None  # 単独判定
     error: str | None = None  # 画面に出す文言。詳しい理由はログに残す
+    film: tuple[float, float] = (-np.inf, np.inf)  # フィルムのある長手方向の範囲。±inf=その側に切り口が写っていない
 
 
 @dataclass(frozen=True)
@@ -127,6 +128,7 @@ class DisplayStrip:
     u1: float
     ln_lum: np.ndarray  # ln(線形輝度) float32。写真の外は -20
     rgb: np.ndarray  # ネガの表示用 uint8
+    film: tuple[float, float] = (-np.inf, np.inf)  # FrameAnalysis.film と同じ
 
 
 @dataclass(frozen=True)

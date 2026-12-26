@@ -9,6 +9,7 @@ import numpy as np
 
 from filmscan135.core.models import EdgeCurve, EdgeSource, FilmMap, FrameAnalysis, FrameBox, LatticeInfo
 from filmscan135.imaging import constants as C
+from filmscan135.imaging.film_end import cover_film_ends
 from filmscan135.imaging.frame_finder import coarse, refine_lr, refine_tb
 from filmscan135.imaging.lattice import film_to_px, wrap
 from filmscan135.imaging.strip import V0, V1
@@ -32,6 +33,10 @@ class Film:
     density: float = 0.12  # 像と未露光部の差(自然対数)。0.12 を超えると、縁の得点が頭打ちになる
     clear: tuple[tuple[float, float], ...] = ()  # 像の中の、未露光と同じ明るさの帯(u の範囲)
     halation: float = 0.0  # 送り穴の横だけ、像の縁が明るくにじむ量
+    light: float | None = None  # 透過光と未露光部の差。指定すると、送り穴と切り口の外が明るくなる
+    ends: tuple[float, float] = (-np.inf, np.inf)  # 切り口の位置(コマの高さの中央で)
+    slant: float = 0.0  # 切り口の傾き。コマの上下の端で、中央からずれる量
+    lit: float = np.inf  # ライトボックスの端。切り口からこれより離れると暗い
 
 
 def _ramp(d, step):
@@ -57,7 +62,18 @@ def ln_strip(f: Film) -> np.ndarray:
     if f.halation:  # 送り穴の横では、縁の内側0.2mmまで光がにじんで像が隠れる
         blurred = (np.abs(v - f.top) < 0.2) | (np.abs(v - f.bottom) < 0.2)
         picture[blurred[:, None] & (np.abs(wrap(u)) < 1.25)] = -f.halation
-    return (BASE - picture + noise).astype(np.float32)
+    ln = BASE - picture
+    if f.light is not None:
+        hole = np.abs(wrap(u)) < C.HOLE_L / 2
+        for row in (0, C.ROW_GAP):
+            ln[np.ix_(np.abs(v - row) < C.HOLE_W / 2, hole)] = BASE + f.light
+        shift = f.slant * (v - 14.1) / 11.7
+        for sign, end in zip((-1, 1), f.ends):
+            out = sign * (u[None] - end - shift[:, None])  # 切り口から外への距離
+            ln[(out > -0.12) & (out <= 0)] -= 0.1  # 断面の影
+            ln[out > 0] = BASE + f.light
+            ln[out > f.lit] = np.log(20.0)
+    return (ln + noise).astype(np.float32)
 
 
 def film_map(origin_px=(1500.0, 200.0)) -> FilmMap:
@@ -66,12 +82,12 @@ def film_map(origin_px=(1500.0, 200.0)) -> FilmMap:
 
 
 def analysis(f: Film, name: str = "a.png", lattice: LatticeInfo = GOOD_LATTICE) -> FrameAnalysis:
-    strip = ln_strip(f)
+    strip, film = cover_film_ends(ln_strip(f), f.u[0], f.u)
     c = coarse(strip, *f.u)
     left, right = refine_lr(strip, f.u[0], c.center, c.width)
     top, bottom = refine_tb(strip, f.u[0], left.mid, right.mid, C.FRAME_TOP, C.FRAME_BOTTOM, C.TB_RANGE_SOLO)
     return FrameAnalysis(name, Path(name), (3000, 1500), film_map(), lattice, *f.u, f.u, strip.astype(np.float16),
-                         c.center, c.margin, FrameBox(left, right, top, bottom))
+                         c.center, c.margin, FrameBox(left, right, top, bottom), film=film)
 
 
 def solo(name: str, center: float, top: float = 1.60, bottom: float = 26.45, width: float = 36.9,

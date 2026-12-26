@@ -3,6 +3,8 @@
 実写の回帰テストでも確かめているが、写真のない環境でも規則の抜けに気づけるように
 """
 
+from dataclasses import replace
+
 import film
 import numpy as np
 import pytest
@@ -50,6 +52,23 @@ def test_samples_beside_the_edge_of_the_photo_are_not_used():
 
     assert (beside(d, LEFT - 0.55), beside(d, RIGHT + 0.55)) == (0, 24)
     assert beside(strip(), LEFT - 0.55) == 24
+
+
+@pytest.mark.parametrize("side", [-1, 1])
+def test_light_beyond_the_film_end_is_not_the_base(side):
+    """縁のすぐ外に切り口があり、標本の位置に透過光が入る。未露光部とみなすと、面が傾いて濃度がずれる"""
+    end = (LEFT if side < 0 else RIGHT) + side * 0.45
+    bright = strip(lambda x, u, v: np.where(side * (u - end) > 0, BASE + 1.1, x))
+    known = replace(bright, film=(end, np.inf) if side < 0 else (-np.inf, end))
+    at = np.linspace(LEFT + 1, RIGHT - 1, 7)
+
+    def error(d):
+        p = tone.measure_tone(d, BOX)
+        return max(np.abs(tone.base_level(p, at, np.full(7, v)) - BASE).max() for v in (4.0, 14.0, 24.0))
+
+    assert error(bright) > 0.1  # この試験が、ずれる条件を作れていること
+    assert error(known) < 0.01
+    assert tone.measure_tone(known, BOX).lo == pytest.approx(1.2 / np.log(10), abs=0.01)  # 像の濃度
 
 
 def test_fogged_side_is_not_the_base():

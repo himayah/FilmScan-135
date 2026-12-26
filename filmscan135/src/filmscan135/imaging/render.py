@@ -34,7 +34,7 @@ def make_display_strip(path: Path, a: FrameAnalysis) -> DisplayStrip:
     rgb, lin = load_linear(path)
     q = film_grid(a.map, a.u0, a.u1, V0, V1, C.STRIP_PPM)
     negative = cv2.remap(rgb, q[..., 0], q[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-    return DisplayStrip(a.u0, a.u1, _ln_strip(lin, q), negative)
+    return DisplayStrip(a.u0, a.u1, _ln_strip(lin, q), negative, a.film)
 
 
 def _ln_strip(lin: np.ndarray, q: np.ndarray) -> np.ndarray:
@@ -69,7 +69,7 @@ def render_export(path: Path, a: FrameAnalysis, box: FrameBox, t: ToneSettings, 
     """帯 → 階調の決定 → render_full を、元画像を1回だけ読んで行う。結果は別々に呼んだときと同じ"""
     lin = load_linear(path)[1]
     q = film_grid(a.map, a.u0, a.u1, V0, V1, C.STRIP_PPM)
-    d = DisplayStrip(a.u0, a.u1, _ln_strip(lin, q), np.empty((0, 0, 3), np.uint8))  # ネガの表示は要らない
+    d = DisplayStrip(a.u0, a.u1, _ln_strip(lin, q), np.empty((0, 0, 3), np.uint8), a.film)  # ネガの表示は要らない
     del q
     return _render_full(lin, a, box, measure_tone(d, box), t, perforation)
 

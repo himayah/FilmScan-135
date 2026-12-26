@@ -43,7 +43,7 @@ def other(a):
     o=int(np.argmin(q.sum(1))); q=np.roll(q,-o,0); z=m.render_quad(lin,q,m.TONE); w=(720,480); y,z=cv2.resize(y,w,interpolation=3),cv2.resize(z,w,interpolation=3)
     return k,z.shape[1]/z.shape[0],max(float(np.corrcoef(y.ravel(),np.rot90(z,t).ravel())[0,1]) for t in(0,2))
 if __name__=='__main__':   # 引数に「残り」を付けると、時間のかかる縮尺と位相の試験を省く
-    F=sorted((R/'Samples').rglob('*.HEIC'))
+    F=m.sample_paths(R/'Samples')
     quick='残り' in sys.argv
     with Pool(6) as po:
         A=po.map(first,F,1); print('第1パスの最大メモリ(1プロセス) %.0fMB'%max(r['mem'] for r in A)); G=collections.defaultdict(list); [G[r['path'].parent.name].append(r) for r in A]; RO={k:m.roll_values(v) for k,v in G.items()}; J=[(r,RO[r['path'].parent.name]) for r in A]

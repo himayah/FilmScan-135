@@ -20,6 +20,7 @@ from ..core.models import (
     RollValues,
 )
 from . import constants as C
+from .film_end import cover_film_ends
 from .frame_finder import coarse, refine_lr, refine_tb
 from .lattice import fit_lattice, px_to_film, wrap
 from .loader import encoded_gray, load_rgb
@@ -35,6 +36,10 @@ WEAK_EDGES = "左右の縁がどちらも弱い(ほぼ未露光・かぶり等)"
 SMALL_MARGIN = "次点の位置と得点差が小さい"
 DISAGREE = "単独判定とロール位相を使った判定が異なる"
 CUT = "コマの端が写真に写っていない"
+LEFT_AT_END = "左辺はフィルムの切り口と重なるので、反対側とロールのコマ長から推定"
+RIGHT_AT_END = "右辺はフィルムの切り口と重なるので、反対側とロールのコマ長から推定"
+FILM_CUT = "コマの途中でフィルムが切れている"
+END_DISAGREE = "フィルムの切り口の近くで、縁の位置がコマ長と合わない"
 WEAK_AND_WIDTH = "片側の縁が弱く、コマ長がほかのコマと違う"
 TB_FROM_ROLL = "上下辺ともロール値"
 NO_PHASE = "ロールの基準を求められない"
@@ -64,7 +69,8 @@ def analyze(path: Path) -> FrameAnalysis:
 def _analyze(path: Path, gray: np.ndarray) -> FrameAnalysis:
     m, info = fit_lattice(gray)
     u0, u1 = u_range(m, gray.shape)
-    strip = detection_strip(gray, m, u0, u1)
+    visible = visible_range(m, gray.shape)
+    strip, film = cover_film_ends(detection_strip(gray, m, u0, u1), u0, visible)
     c = coarse(strip, u0, u1)
     left, right = refine_lr(strip, u0, c.center, c.width)
     top, bottom = refine_tb(strip, u0, left.mid, right.mid, C.FRAME_TOP, C.FRAME_BOTTOM, C.TB_RANGE_SOLO)
@@ -76,11 +82,12 @@ def _analyze(path: Path, gray: np.ndarray) -> FrameAnalysis:
         lattice=info,
         u0=u0,
         u1=u1,
-        visible=visible_range(m, gray.shape),
+        visible=visible,
         strip=strip.astype(np.float16),
         coarse_c=c.center,
         coarse_margin=c.margin,
         box0=FrameBox(left, right, top, bottom),
+        film=film,
     )
 
 
@@ -100,6 +107,10 @@ def decide(a: FrameAnalysis, roll: RollValues, s: FrameSettings) -> FrameDecisio
     weakest = min(left.score, right.score)  # 置き換える前の得点
     left, right, conf, reasons = _settle_lr(left, right, c.center, roll.width)
     review = [WEAK_EDGES] if conf is Confidence.REVIEW else []
+    left, right, inferred, doubts = _settle_film_end(left, right, roll.width, a.film)
+    if inferred:
+        conf, reasons = Confidence.ESTIMATED, inferred
+    review += doubts
     if near is None and c.margin < C.MARGIN_MIN:
         review.append(SMALL_MARGIN)
     if near is None and abs(c.center - a.coarse_c) >= C.AGREE:
@@ -157,6 +168,40 @@ def _settle_lr(left: EdgeCurve, right: EdgeCurve, center: float, width: float,
     return left, right, Confidence.HIGH, []
 
 
+def _settle_film_end(left: EdgeCurve, right: EdgeCurve, width: float, film: tuple[float, float],
+                     ) -> tuple[EdgeCurve, EdgeCurve, list[str], list[str]]:
+    """切り口と重なる縁を、反対側の縁とコマ長から決める。(左, 右, 推定した理由, 要確認の理由)
+
+    切り口より外は塗りつぶしてあるので、重なった縁は見えない。切り口から離れて測れている縁は置き換えない
+    (フォルダの中にコマ長の違うコマがあると、推定の方が外れるため)
+    """
+    sides = ((left, right, -1, film), (right, left, 1, film[::-1]))
+    settled, inferred, doubts = [left, right], [], []
+
+    def clear(e, sign, limit):  # 切り口に邪魔されずに測れている
+        return e.source is EdgeSource.MEASURED and sign * (limit - e.mid) > C.END_BLUR
+
+    for i, (e, other, sign, (limit, far_limit)) in enumerate(sides):
+        if other.source is not EdgeSource.MEASURED or other.score < C.STRONG:
+            continue
+        expected = other.mid + sign * width
+        over = sign * (expected - limit)  # 切り口から外へ出た量
+        if over <= -C.END_BLUR:
+            continue
+        if over > C.END_OVER:
+            doubts.append(FILM_CUT)
+        elif not clear(other, -sign, far_limit):  # 1コマだけの切れ端で、両側とも切り口と重なる
+            doubts.append(END_DISAGREE)
+        elif clear(e, sign, limit) and e.score >= C.STRONG:
+            if abs(e.mid - expected) > C.WEAK_WIDTH:
+                doubts.append(END_DISAGREE)
+        elif not (clear(e, sign, limit) and e.score >= C.WEAK and abs(e.mid - expected) < C.END_NEAR):
+            u = sign * min(sign * expected, sign * limit)  # フィルムの外には出さない
+            settled[i] = EdgeCurve(u + other.bow, 0.0, -other.bow, e.score, EdgeSource.INFERRED)
+            inferred.append(LEFT_AT_END if sign < 0 else RIGHT_AT_END)
+    return settled[0], settled[1], inferred, list(dict.fromkeys(doubts))
+
+
 def _find_tb(strip: np.ndarray, u0: float, left: EdgeCurve, right: EdgeCurve, ways: list[RollValues],
              ) -> tuple[EdgeCurve, EdgeCurve, bool]:
     """上下辺と、180度回して置かれたコマかどうか。向きは、位相と上下辺が合う方(同じなら多い方)"""
@@ -206,9 +251,10 @@ def move_edges(box: FrameBox, offsets: dict[str, float]) -> FrameBox:
 def _log_decision(a: FrameAnalysis, d: FrameDecision, c, near: float | None) -> None:
     b = d.box
     log.info(
-        "%s 孔%d 残差%.3fmm 列ずれ%+d 逆向き=%s 手動の中心=%s 次点との差%.2f 得点 左%.2f 右%.2f 上%.2f 下%.2f %s %s",
+        "%s 孔%d 残差%.3fmm 列ずれ%+d 逆向き=%s 手動の中心=%s 切り口=%s 次点との差%.2f 得点 左%.2f 右%.2f 上%.2f 下%.2f %s %s",
         a.frame_id, a.lattice.n_holes, a.lattice.rms_mm, a.lattice.row_shift, d.turned,
-        "なし" if near is None else f"{near:.2f}", c.margin,
+        "なし" if near is None else f"{near:.2f}",
+        " ".join(f"{k}{x:.2f}" for k, x in zip("左右", a.film) if np.isfinite(x)) or "なし", c.margin,
         b.left.score, b.right.score, b.top.score, b.bottom.score,
         d.confidence.value, " / ".join(d.reasons) or "四辺とも整合",
     )

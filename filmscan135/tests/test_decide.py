@@ -199,7 +199,7 @@ def test_log_of_a_decision(plain, caplog):
     with caplog.at_level(logging.INFO, logger=P.__name__):
         d = decide(a, roll(), AUTO)
     b = d.box
-    for part in ("a.png", "孔23", "残差0.012mm", "列ずれ-1", "逆向き=False", "手動の中心=なし", "high", "四辺とも整合",
+    for part in ("a.png", "孔23", "残差0.012mm", "列ずれ-1", "逆向き=False", "手動の中心=なし", "切り口=なし", "high", "四辺とも整合",
                  f"左{b.left.score:.2f} 右{b.right.score:.2f} 上{b.top.score:.2f} 下{b.bottom.score:.2f}"):
         assert part in caplog.text
     assert "範囲の端" not in caplog.text

@@ -31,6 +31,9 @@ W_RANGE = (36.2, 37.45)             # 粗探索のコマ長 [mm]
 WEAK_WIDTH, CUT_TOL = 0.4, 0.8      # 弱い縁があるときに許すコマ長の差 / 縁が写っているとみなす余裕 [mm]
 TB_ROLL = 0.5                       # ロール値の計算と向きの判別に使う上下辺の得点
 RMS_MAX, SHEAR_MAX = 0.15, 6.0      # 格子の残差 [mm] と剪断角 [度] の上限。超えたら要確認
+END_GAP, END_COLUMN, END_RUN = (.12, .50), .8, .30      # 切り口: 透過光と未露光部の差の範囲(自然対数) / フィルムの外とみなす列の割合 / 続く幅 [mm]
+END_RIM, END_FILL = .20, .10        # 切り口の内側の、断面の影で暗くなる幅 / 塗りつぶす明るさを測る幅 [mm]
+END_BLUR, END_NEAR, END_OVER = .35, .15, .5     # 切り口に近くて縁を測れない範囲 / 弱い縁でも測定値を使う差 / コマの途中で切れているとみなす量 [mm]
 INSET, EDGE = 0.10, 3.15            # 枠の内側を切る幅 / 孔の中心から、パーフォレーションまで含めて切る位置まで [mm]
 SCALES = (.5, .25, 1.)              # 孔を探す縮尺。順に試す
 NOMINAL = dict(W=36.9, T=1.6, B=26.45, phi=None)   # 基準コマが足りないとき。位相の制限はしない
@@ -221,6 +224,46 @@ def visible(M, shape):
 
 
 # ================= 3. コマの枠 =================
+WHOLE = (-np.inf, np.inf)            # 切り口が写っていない
+def robust(A, y, noise):
+    w = np.ones(len(y))
+    for _ in range(10): c = np.linalg.lstsq(A * w[:, None], y * w, rcond=None)[0]; e = np.abs(y - A @ c); w = 1 / (1 + (e / (2 * (1.48 * np.median(e) + noise))) ** 2)
+    return c
+
+def film_ends(L, u0, vis):
+    """フィルムの切り口より外を塗りつぶした帯と、フィルムのある範囲 [mm]。
+    切り口の外は透過光だけで、送り穴の中と同じ明るさになる。そのままだと、満点の縁に見える"""
+    h, n = L.shape; u, v = u0 + (np.arange(n) + .5) / S, -4.5 + (np.arange(h) + .5) / S; light, base = [], []
+    def sample(u_, v_):
+        i0, i1, j0, j1 = [round(t * S) for t in (u_ - .5 - u0, u_ + .5 - u0, v_ - .8 + 4.5, v_ + .8 + 4.5)]
+        if i0 < 0 or i1 > n: return None
+        p = L[j0:j1, i0:i1]; return None if (p < 1.2).mean() > .02 else float(np.median(p))     # 1.2 未満は写真の外
+    for i in range(int(np.ceil(u0 / P)), int(np.floor((u0 + n / S) / P)) + 1):
+        for v_ in (0., D):
+            for k, q in ((i, light), (i + .5, base)):                       # 穴の中=透過光、穴の間=未露光部
+                x = sample(k * P, v_); q += [] if x is None else [(k * P, v_, x)]
+    if len(light) < 6 or not base: return L, WHOLE
+    q, b = np.array(light), np.array(base); X = lambda a, b: np.stack([np.ones_like(a), a / 25, b / D], -1); c = robust(X(q[:, 0], q[:, 1]), q[:, 2], .01); gap = X(b[:, 0], b[:, 1]) @ c - b[:, 2]; gap = gap[gap > END_GAP[0]]
+    if len(gap) < 3: return L, WHOLE
+    lit = L > np.float32(c[0] + c[1] * u / 25 + (c[2] * v / D)[:, None] - min(np.percentile(gap, 25), END_GAP[1]) / 2)
+    a, b = round((2.4 + 4.5) * S), round((25.8 + 4.5) * S); seen = np.flatnonzero((u > vis[0]) & (u < vis[1])); s0, s1 = seen[0], seen[-1] + 1
+    e = np.flatnonzero(np.diff(np.r_[0, lit[a:b, s0:s1].mean(0) >= END_COLUMN, 0])) + s0; runs = [r for r in e.reshape(-1, 2) if r[1] - r[0] >= END_RUN * S]
+    if not runs: return L, WHOLE
+    z = np.r_[s0, np.ravel(runs), s1].reshape(-1, 2); x0, x1 = z[np.argmax(z[:, 1] - z[:, 0])]; mid = (x0 + x1) // 2        # 透過光で区切られた、最も長い区間がこのフィルム
+    def cover(L, lit, mid):                                                 # 右側の切り口より外を、すぐ内側の明るさで塗る
+        m, k, f = S // 2, round(END_RUN * S), round(END_FILL * S); at = lambda y: np.clip((y - (a + b) / 2) / ((b - a) / 2), -1, 1); T = lambda t: np.stack([np.ones_like(t), t, t * t], -1); t, x = [], []
+        for y in range(a, b - m + 1, m):
+            r = np.convolve(lit[y:y + m, mid:].mean(0) > .5, np.ones(k, int), "valid") == k
+            if r.any(): t.append(y + m / 2); x.append(mid + float(np.argmax(r)))
+        if len(t) < 6: return None
+        line = T(at(np.arange(h) + .5)) @ robust(T(at(np.array(t))), np.array(x), .01 * S); st = np.clip(np.round(line - END_RIM * S).astype(int), f, n); L = L.copy()
+        for y in range(h): L[y, st[y]:] = L[y, st[y] - f:st[y]].mean()
+        return L, float(line[a:b].min())
+    lo, hi = WHOLE
+    if x1 < s1 and (r := cover(L, lit, mid)): L, hi = r[0], float(u0 + r[1] / S)
+    if x0 > s0 and (r := cover(L[:, ::-1], lit[:, ::-1], n - mid)): L, lo = r[0][:, ::-1], float(u0 + (n - r[1]) / S)
+    return np.ascontiguousarray(L), (lo, hi)
+
 def box_step(L, w, gap):
     c = np.cumsum(np.insert(L, 0, 0, axis=1), axis=1); n = L.shape[1]; o = np.zeros_like(L); i = np.arange(w + gap, n - w - gap)
     o[:, i] = ((c[:, i + gap + w] - c[:, i + gap]) - (c[:, i - gap] - c[:, i - gap - w])) / w; return o
@@ -306,6 +349,19 @@ def decide(L, u0, u1, c0, roll, near=None, info=None):
         conf = "REVIEW"; why.append("左右の縁がどちらも弱い(ほぼ未露光・かぶり等)")
         for k, sg in (("L", -1), ("R", 1)):
             if e[k]["s"] < WEAK: e[k] = dict(pos=c["c"] + sg * roll["W"] / 2, tilt=0., bow=0., s=e[k]["s"]); src[k] = "仮置き"
+    film = info.get("film", WHOLE) if info else WHOLE; e0, s0 = dict(e), dict(src); mid = {k: e0[k]["pos"] + e0[k]["bow"] for k in "LR"}; lim = dict(L=film[0], R=film[1]); doubt = []
+    clear = lambda k, sg: s0[k] == "測定" and sg * (lim[k] - mid[k]) > END_BLUR       # 切り口に邪魔されずに測れている
+    for k, o, sg in (("L", "R", -1), ("R", "L", 1)):  # 切り口と重なる縁は塗りつぶされて見えないので、反対側の縁とコマ長から決める
+        if s0[o] != "測定" or e0[o]["s"] < STRONG: continue
+        x = mid[o] + sg * roll["W"]; over = sg * (x - lim[k]); off = abs(mid[k] - x)
+        if over <= -END_BLUR: continue
+        if over > END_OVER: doubt.append("コマの途中でフィルムが切れている")
+        elif not clear(o, -sg): doubt.append("フィルムの切り口の近くで、縁の位置がコマ長と合わない")
+        elif clear(k, sg) and e0[k]["s"] >= STRONG: doubt += ["フィルムの切り口の近くで、縁の位置がコマ長と合わない"] if off > WEAK_WIDTH else []
+        elif not (clear(k, sg) and e0[k]["s"] >= WEAK and off < END_NEAR):
+            x = sg * min(sg * x, sg * lim[k]); b = e0[o]["bow"]; e[k] = dict(pos=x + b, tilt=0., bow=-b, s=e0[k]["s"]); src[k] = "推定"
+            conf = "ESTIMATED"; why = [w for w in why if "切り口" in w] + [f"{'左' if k == 'L' else '右'}辺はフィルムの切り口と重なるので、反対側とロールのコマ長から推定"]
+    if doubt: conf = "REVIEW"; why += list(dict.fromkeys(doubt))
     if margin < MARGIN_MIN: conf = "REVIEW"; why.append(f"次点の位置と得点差が小さい({margin:.2f})")
     if not agree: conf = "REVIEW"; why.append("単独判定とロール位相を使った判定が異なる")
     mL, mR = e["L"]["pos"] + e["L"]["bow"], e["R"]["pos"] + e["R"]["bow"]; q = []
@@ -359,10 +415,11 @@ def linear_gray(rgb, coef=P3_COEF):   # 線形輝度。伝達関数は Display P
 def upsample(c, nx, ny, step):   # 粗い格子で計算した滑らかな量を全画素へ
     X, Y = np.meshgrid(np.arange(nx, dtype=np.float32) / step, np.arange(ny, dtype=np.float32) / step); return cv2.remap(c.astype(np.float32), X, Y, cv2.INTER_LINEAR)
 
-def base_surface(logI, u0, e):
+def base_surface(logI, u0, e, film=WHOLE):
     """コマを囲む未露光部(左右のコマ間帯と、孔の間の余白)から、素抜け濃度+照明の面を2次式で推定"""
     uL, uR = e["L"]["pos"] + e["L"]["bow"], e["R"]["pos"] + e["R"]["bow"]; pts = []
     def add(ua, ub, va, vb):
+        if ua < film[0] + END_RIM or ub > film[1] - END_RIM: return       # 切り口の外の透過光は、未露光部ではない
         i0, i1, j0, j1 = [int(round(t)) for t in ((ua - u0) * S, (ub - u0) * S, (va + 4.5) * S, (vb + 4.5) * S)]
         if i0 < 0 or i1 >= logI.shape[1]: return
         p = logI[j0:j1, i0:i1]
@@ -399,9 +456,8 @@ def pass1(path):
     t = time.time(); rgb, coef = load_image(path); t1 = time.time()
     try: M, info = fit_lattice(rgb)
     except RuntimeError as ex: return dict(path=path, error=str(ex))
-    u0, u1 = u_range(M, rgb.shape); R = resample(gray_of(rgb), M, u0, u1, -4.5, D + 4.5, S); L = np.log(np.maximum(R.astype(np.float32), 3))
+    u0, u1 = u_range(M, rgb.shape); R = resample(gray_of(rgb), M, u0, u1, -4.5, D + 4.5, S); info["vis"] = visible(M, rgb.shape); L, info["film"] = film_ends(np.log(np.maximum(R.astype(np.float32), 3)), u0, info["vis"])
     c = coarse(L, u0, u1); e = refine_lr(L, u0, c); mL, mR = [e[k]["pos"] + e[k]["bow"] for k in "LR"]; e.update(refine_tb(L, u0, mL, mR, NOMINAL["T"], NOMINAL["B"], .45))
-    info["vis"] = visible(M, rgb.shape)
     return dict(path=path, M=M, info=info, u0=u0, u1=u1, c0=c, e0=e, L=L.astype(np.float16), t_load=t1 - t, t_ana=time.time() - t1)
 
 def roll_values(rs):
@@ -433,9 +489,9 @@ def roll_values(rs):
 OUTSIDE = -20.                                        # 対数輝度の帯で、写真の外を表す値(実際の値は ln(1e-4)=-9.2 以上)
 def lum_strip(lin, M, u0, u1): return resample(np.log(lin), M, u0, u1, -4.5, D + 4.5, S, OUTSIDE)   # 階調の決定とプレビューに使う帯
 
-def measure_tone(strip, u0, e, tone):
+def measure_tone(strip, u0, e, tone, film=WHOLE):
     """帯だけから 未露光面と (lo, hi, gamma) を決める。プレビューと書き出しで同じ値になる"""
-    W, H = e["R"]["pos"] - e["L"]["pos"] - 2 * INSET, e["B"]["pos"] - e["T"]["pos"] - 2 * INSET; b, rb = base_surface(strip, u0, e); flat = b is not None and rb < .12
+    W, H = e["R"]["pos"] - e["L"]["pos"] - 2 * INSET, e["B"]["pos"] - e["T"]["pos"] - 2 * INSET; b, rb = base_surface(strip, u0, e, film); flat = b is not None and rb < .12
     U, V = frame_uv(e, int(W * S), int(H * S), INSET); x = from_strip(strip, u0, U, V); ok = x > -9.5
     surf = b if flat else (lambda u, v, k=float(np.percentile(x[ok], 99.5)): np.full(np.shape(u), k)); d = (surf(U, V) - x) / np.log(10)
     return surf, tone_params(d, tone, ok), bool(flat), rb
@@ -475,7 +531,7 @@ def pass2(a):
     r.update(decide(L, r["u0"], r["u1"], r["c0"], roll, near, r["info"])); r["t_dec"] = time.time() - t; r["roll"], r["near"] = roll, near; turns = r["turns"] = auto_turns(r["turned"]) if turns is None else turns      # 手動の指定が優先
     if not images: return r
     t = time.time(); rgb, coef = load_image(r["path"]); M, e = r["M"], r["edges"]; name = Path(r["path"]).stem
-    lin = linear_gray(rgb, coef); surf, r["d_range"], r["flat"], r["base_rms"] = measure_tone(lum_strip(lin, M, r["u0"], r["u1"]), r["u0"], e, TONE)
+    lin = linear_gray(rgb, coef); surf, r["d_range"], r["flat"], r["base_rms"] = measure_tone(lum_strip(lin, M, r["u0"], r["u1"]), r["u0"], e, TONE, r["info"]["film"])
     pos = finish(render_full(lin, M, r["info"], e, surf, r["d_range"], TONE, perf), mirror, turns); save_gray(outdir / ("positive_perf" if perf else "positive") / f"{name}.jpg", pos, taken_at(r["path"]))
     r["t_ren"] = time.time() - t
     if perf: return r
@@ -511,11 +567,15 @@ def save_gray(p, pos, taken=None, bits=8):
 
 def write(p, img, q): p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, q])[1].tobytes())
 
+def sample_paths(root):
+    """正解データのある76枚。後から Samples に加えた検証用のフィルムは読まない。1枚もなければ、root の全部(別のフィルムを試すとき)"""
+    names = json.loads((Path(__file__).resolve().parent / "正解データ.json").read_text("utf8"))["frames"]; every = sorted(Path(root).rglob("*.HEIC")); return [p for p in every if p.stem in names] or every
+
 def main():
     here = Path(__file__).resolve().parent; ap = argparse.ArgumentParser(); ap.add_argument("--samples", default=here.parent / "Samples"); ap.add_argument("--out", default=here); ap.add_argument("--only"); ap.add_argument("--no-images", action="store_true"); ap.add_argument("--auto", action="store_true", help="手動の中心指定を使わず自動だけで評価"); ap.add_argument("--perforation", action="store_true", help="パーフォレーションまで含めて positive_perf に書き出す"); ap.add_argument("--jobs", type=int, default=8)
     a = ap.parse_args(); a.out = Path(a.out); man = json.loads((here / "手動指定.json").read_text("utf8")); gtp = here / "正解データ.json"; gt = json.loads(gtp.read_text("utf8"))["frames"] if gtp.exists() else {}
     rolls = {}
-    for p in sorted(Path(a.samples).rglob("*.HEIC")): rolls.setdefault(p.parent.name, []).append(p)
+    for p in sample_paths(a.samples): rolls.setdefault(p.parent.name, []).append(p)
     t = time.time(); rows = []
     with Pool(a.jobs) as pool:
         flat = [p for v in rolls.values() for p in v]; R1 = dict(zip(flat, pool.map(pass1, flat, 1))); t1 = time.time() - t; jobs = []

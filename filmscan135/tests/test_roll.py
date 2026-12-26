@@ -1,13 +1,11 @@
 """ロール値と、置いた向きの判別(設計書4.6)。画像は使わない"""
 
-import importlib.util
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
 from film import GOOD_LATTICE, failed, solo
-from samples import REFERENCE
 
 from filmscan135.imaging import constants as C
 from filmscan135.imaging.lattice import wrap
@@ -118,14 +116,6 @@ def test_weak_top_and_bottom():
 
 
 # ---------------------------------------------------------------- 参照実装との比較
-
-
-@pytest.fixture(scope="module")
-def reference():
-    spec = importlib.util.spec_from_file_location("reference", REFERENCE / "参照実装.py")
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
 
 
 def random_roll(seed):

@@ -73,7 +73,7 @@ if __name__ == "__main__":
     if "形式" in what: format_test()
     if {"向き", "端"} & set(what):
         with tempfile.TemporaryDirectory() as d, Pool(8) as po:
-            G = collections.defaultdict(list); [G[Path(r["path"]).parent.name].append(r) for r in po.map(first, [(d, p) for p in sorted((R / "Samples").rglob("*.HEIC"))], 1)]
+            G = collections.defaultdict(list); [G[Path(r["path"]).parent.name].append(r) for r in po.map(first, [(d, p) for p in m.sample_paths(R / "Samples")], 1)]
             B = dict(po.map(base, [(d, stem(r), ro) for v in G.values() for ro in [m.roll_values(v)] for r in v], 2)); print("逆向きと判定したコマが正しいか:", {n for n, b in B.items() if b[2]} == TURNED)
             if "向き" in what: turn_test(po, d, G, B)
             if "端" in what: edge_test(po, d, G, B)

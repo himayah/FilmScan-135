@@ -58,8 +58,11 @@ def _base_samples(d: DisplayStrip, box: FrameBox) -> np.ndarray:
         u = (i + 0.5) * C.PITCH
         for v in (0, C.ROW_GAP):
             areas.append((u - C.HOLE_GAP_U, u + C.HOLE_GAP_U, v - C.HOLE_GAP_V, v + C.HOLE_GAP_V))
+    lo, hi = d.film[0] + C.END_RIM, d.film[1] - C.END_RIM
     found = []
     for ua, ub, va, vb in areas:
+        if ua < lo or ub > hi:  # 切り口の外の透過光は、未露光部ではない
+            continue
         i0, i1 = (int(round((u - d.u0) * _S)) for u in (ua, ub))
         j0, j1 = (int(round((v - V0) * _S)) for v in (va, vb))
         if i0 < 0 or i1 >= d.ln_lum.shape[1]:

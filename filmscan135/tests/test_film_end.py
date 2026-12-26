@@ -1,0 +1,210 @@
+"""フィルムの切り口(設計書4.3、4.7)。短冊の端のコマで、切り口をコマの縁と間違えない"""
+
+import logging
+from dataclasses import replace
+
+import numpy as np
+import pytest
+import synth
+from film import Film, analysis, ln_strip
+from PIL import Image
+
+from filmscan135.core.models import Confidence, EdgeCurve, EdgeSource, FrameSettings, RollValues, ToneSettings
+from filmscan135.imaging import constants as C
+from filmscan135.imaging import pipeline as P
+from filmscan135.imaging.film_end import WHOLE, cover_film_ends
+from filmscan135.imaging.frame_finder import coarse, refine_lr
+from filmscan135.imaging.pipeline import analyze, decide
+from filmscan135.imaging.render import make_display_strip, render_export, render_full
+from filmscan135.imaging.tone import measure_tone
+
+HIGH, ESTIMATED, REVIEW = Confidence.HIGH, Confidence.ESTIMATED, Confidence.REVIEW
+SIDES = [-1, 1]
+LIGHT = 0.5  # 透過光と未露光部の差
+ROLL = RollValues(phi=1.0, width=36.9, top=1.60, bottom=26.45, n_frames=8)
+
+
+def cut_film(side, distance, **kw):
+    """片側の縁から distance の所で切ったフィルム。負なら、コマの途中で切れている"""
+    f = Film(light=LIGHT, **kw)
+    end = f.center + side * (f.width / 2 + distance)
+    return replace(f, ends=(end, np.inf) if side < 0 else (-np.inf, end))
+
+
+def lr_errors(d, f):
+    return np.abs([d.box.left.mid - (f.center - f.width / 2), d.box.right.mid - (f.center + f.width / 2)])
+
+
+def at_end(side):
+    return P.LEFT_AT_END if side < 0 else P.RIGHT_AT_END
+
+
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("distance", [0.5, 0.8, 1.5])
+@pytest.mark.parametrize("slant", [0.0, 0.1])
+def test_edge_beside_the_end(side, distance, slant):
+    f = cut_film(side, distance, slant=slant)
+    a = analysis(f)
+    d = decide(a, ROLL, FrameSettings())
+    assert (d.confidence, d.reasons) == (HIGH, ())
+    assert lr_errors(d, f).max() < 0.05
+    near, far = a.film if side < 0 else a.film[::-1]
+    end = f.ends[0 if side < 0 else 1]
+    assert near == pytest.approx(end - side * slant, abs=0.05)  # コマの高さの中で、最も内側
+    assert np.isinf(far)
+
+
+def test_log(caplog):
+    a = analysis(cut_film(-1, 0.8))
+    with caplog.at_level(logging.INFO, logger=P.__name__):
+        decide(a, ROLL, FrameSettings())
+    assert f"切り口=左{a.film[0]:.2f} 次点" in caplog.text
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_end_looks_like_a_perfect_edge(side):
+    """塗りつぶさなければ、切り口が満点に近い縁になる(この対策が要る理由)"""
+    f = cut_film(side, 0.5, density=0.03)
+    c = coarse(ln_strip(f), *f.u)
+    left, right = refine_lr(ln_strip(f), f.u[0], c.center, c.width)
+    e = left if side < 0 else right
+    assert e.score > 0.9 and abs(e.mid - f.ends[0 if side < 0 else 1]) < 0.2
+
+
+def test_strip_without_an_end_is_not_touched():
+    s = ln_strip(Film(light=LIGHT))
+    covered, film = cover_film_ends(s, -29.0, (-29.0, 29.0))
+    assert covered is s and film == WHOLE
+
+
+def test_light_must_be_brighter_than_the_base():
+    """透過光と未露光部を区別できない写真では、何もしない"""
+    f = cut_film(1, 0.8)
+    s = ln_strip(replace(f, light=0.05))
+    assert cover_film_ends(s, f.u[0], f.u)[0] is s
+
+
+def test_dark_area_beyond_the_light_box():
+    """切り口の外で、ライトボックスも途切れている。その先も含めて塗りつぶす"""
+    f = cut_film(1, 0.8, lit=2.0)
+    a = analysis(f)
+    d = decide(a, ROLL, FrameSettings())
+    assert d.confidence is HIGH and lr_errors(d, f).max() < 0.05
+    n = round((a.film[1] + 0.5 - f.u[0]) * C.STRIP_PPM)
+    assert np.ptp(a.strip[400, n:]) == 0
+
+
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("distance", [-0.2, 0.0, 0.15])
+def test_edge_overlapping_the_end_is_inferred(side, distance):
+    """縁と切り口が重なると、縁は測れない。反対側とコマ長から決め、フィルムの外には出さない"""
+    f = cut_film(side, distance)
+    d = decide(analysis(f), ROLL, FrameSettings())
+    assert (d.confidence, d.reasons) == (ESTIMATED, (at_end(side),))
+    e = d.box.left if side < 0 else d.box.right
+    assert e.source is EdgeSource.INFERRED
+    end = f.ends[0 if side < 0 else 1]
+    assert side * (e.mid - end) < 0.03
+    assert abs(e.mid - (f.center + side * (f.width / 2 + min(distance, 0)))) < 0.05
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_frame_cut_in_the_middle(side):
+    d = decide(analysis(cut_film(side, -1.0)), ROLL, FrameSettings())
+    assert d.confidence is REVIEW and P.FILM_CUT in d.reasons
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_clear_edge_is_not_replaced(side):
+    """コマ長がほかのコマと違うとき、はっきり見える縁を、外れた推定で置き換えない"""
+    f = cut_film(side, 0.7)
+    d = decide(analysis(f), replace(ROLL, width=f.width + 0.55), FrameSettings())
+    assert d.confidence is REVIEW and d.reasons == (P.END_DISAGREE,)
+    assert lr_errors(d, f).max() < 0.05
+
+
+def test_both_ends_overlap():
+    """1コマだけの切れ端。両側とも測れないので、互いから推定しない"""
+    f = Film(light=LIGHT)
+    f = replace(f, ends=(f.center - f.width / 2 - 0.05, f.center + f.width / 2 + 0.05))
+    d = decide(analysis(f), ROLL, FrameSettings())
+    assert d.confidence is REVIEW
+
+
+def settle(side, near, far, ends):
+    """切り口に近い縁の規則だけを試す。near=(位置, 得点) は side 側の縁、ends は (その側, 反対側) の切り口。右側として書く"""
+    a, b = (EdgeCurve(side * u, 0.0, 0.0, score, EdgeSource.MEASURED) for u, score in (far, near))
+    limits = [side * x for x in ends]
+    left, right, inferred, doubts = P._settle_film_end(*((a, b) if side > 0 else (b, a)), 36.9,
+                                                       tuple(limits[::-1] if side > 0 else limits))
+    return (right if side > 0 else left), inferred, doubts
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_weak_edge_near_the_end(side):
+    """弱い縁は、推定とほぼ同じ位置なら測定値を残し、離れていれば推定に置き換える"""
+    e, inferred, doubts = settle(side, (19.60, 0.2), (-17.2, 0.9), (20.0, -np.inf))  # 推定は 19.70
+    assert (e.source, e.mid, inferred, doubts) == (EdgeSource.MEASURED, side * 19.60, [], [])
+    e, inferred, doubts = settle(side, (19.60, 0.2), (-17.0, 0.9), (20.0, -np.inf))  # 推定は 19.90
+    assert (e.source, inferred, doubts) == (EdgeSource.INFERRED, [at_end(side)], [])
+    assert e.mid == pytest.approx(side * 19.90)
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_edge_is_not_inferred_from_one_at_the_other_end(side):
+    """反対側の縁も切り口に近いときは、得点が高くても推定のもとにしない"""
+    e, inferred, doubts = settle(side, (19.95, 0.1), (-17.0, 0.9), (20.0, -17.2))
+    assert (e.source, e.mid, inferred) == (EdgeSource.MEASURED, side * 19.95, [])
+    assert doubts == [P.END_DISAGREE]
+
+
+def test_light_beyond_the_end_does_not_change_the_tone(tmp_path):
+    """切り口の外の透過光を使わないことが、写真から書き出しまで通っている(4.9)"""
+    path = tmp_path / "a.png"
+    s = synth.Scene(size=(2400, 1800), ends=(-np.inf, 1.0 + synth.FRAME_W / 2 + 0.6))
+    Image.fromarray(synth.render(s)).convert("RGB").save(path)
+    a = analyze(path)
+    strip = make_display_strip(path, a)
+    p = measure_tone(strip, a.box0)
+    assert np.isfinite(strip.film[1])
+    assert measure_tone(replace(strip, film=WHOLE), a.box0) != p  # 使えば変わる条件になっていること
+    t = ToneSettings()
+    assert np.array_equal(render_export(path, a, a.box0, t, False), render_full(path, a, a.box0, p, t, False))
+
+
+@pytest.mark.parametrize("angle", [0, 90, 180])
+def test_photo_with_an_end(tmp_path, angle):
+    """写真から始めて、台形・傾きがあっても同じ結果になる"""
+    s = synth.Scene(size=(2400, 1800) if angle != 90 else (1800, 2400), angle=angle + 2, tilt=(0.02, 0.01),
+                    picture=(118.0, 3.0), ends=(-np.inf, 1.0 + synth.FRAME_W / 2 + 0.6))
+    Image.fromarray(synth.render(s)).convert("RGB").save(tmp_path / "a.png")
+    a = analyze(tmp_path / "a.png")
+    assert a.error is None
+    e = synth.true_edges(s, lambda q: P.px_to_film(a.map, q))
+    assert abs(a.box0.left.mid - e["left"]) < 0.06 and abs(a.box0.right.mid - e["right"]) < 0.06
+    assert np.isfinite(a.film).tolist() == ([True, False] if angle == 180 else [False, True])
+
+
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("distance", [-0.8, -0.2, 0.1, 0.4, 0.8, 1.4])
+def test_same_as_reference(reference, side, distance):
+    """元の76枚には切り口が写っていないので、合成した帯で参照実装と比べる"""
+    g = np.random.default_rng(int(10 * distance) + 100 * side + 200)
+    for near_step, longer in ((1, 0), (1, 0.55), (0.2, 0)):  # はっきりした縁 / ほかのコマと長さが違う / 弱い縁
+        steps = dict(left_step=near_step) if side < 0 else dict(right_step=near_step)
+        f = cut_film(side, distance, slant=float(g.uniform(-0.3, 0.3)), center=float(g.uniform(-2, 2)),
+                     density=float(g.choice([0.06, 0.12, 0.6])), **steps)
+        s = ln_strip(f)
+        strip, film = cover_film_ends(s, f.u[0], f.u)
+        ref_strip, ref_film = reference.film_ends(s, f.u[0], f.u)
+        assert np.array_equal(strip, ref_strip) and film == ref_film
+        a = analysis(f)
+        roll = replace(ROLL, phi=f.center % C.PITCH, width=f.width + longer)
+        d = decide(a, roll, FrameSettings())
+        r = reference.decide(a.strip.astype(np.float32), *f.u, dict(c=a.coarse_c),
+                             dict(phi=roll.phi, W=roll.width, T=roll.top, B=roll.bottom),
+                             info=dict(vis=f.u, film=a.film, rms=0.01, shear=0.2))
+        assert (d.confidence.name, " / ".join(d.reasons) or "四辺とも整合") == (r["conf"], r["why"].split("(0.")[0]), f
+        for k, e in zip("LR", (d.box.left, d.box.right)):
+            q = r["edges"][k]
+            assert (e.pos, e.tilt, e.bow, e.score) == pytest.approx((q["pos"], q["tilt"], q["bow"], q["s"]), abs=1e-6)

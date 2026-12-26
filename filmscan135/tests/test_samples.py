@@ -12,8 +12,9 @@ from samples import TURNED, load
 from filmscan135.core.models import Confidence, EdgeSource, FrameBox, FrameSettings
 from filmscan135.imaging import constants as C
 from filmscan135.imaging import pipeline
+from filmscan135.imaging.film_end import cover_film_ends
 from filmscan135.imaging.frame_finder import coarse, refine_lr
-from filmscan135.imaging.lattice import film_to_px
+from filmscan135.imaging.lattice import film_to_px, wrap
 from filmscan135.imaging.loader import load_image
 from filmscan135.imaging.pipeline import candidates, decide
 from filmscan135.imaging.roll import compute_roll, mixed_film
@@ -72,6 +73,11 @@ def test_lattice_matches_reference(data, expected):
     assert not different
 
 
+def test_no_film_end_in_these_photos(data):
+    """76枚には切り口が写っていない。明るい像や送り穴を、切り口と間違えないこと"""
+    assert not [n for n, a in data.frames.items() if np.isfinite(a.film).any()]
+
+
 def test_row_shift_frames(data):
     assert {n: a.lattice.row_shift for n, a in data.frames.items() if a.lattice.row_shift} == {
         "IMG_0454": -1, "IMG_0469": 1}
@@ -128,6 +134,57 @@ def test_counts_and_turned_frames(auto, data):
     assert {n for n, d in auto.items() if d.turned} == TURNED
     assert auto["IMG_0516"].confidence is REVIEW
     assert not any(mixed_film(r) for r in data.rolls.values())
+
+
+# ---------------------------------------------------------------- 人工の切り口
+
+ENDS = ((0.3, 0), (0.45, 0.25), (0.6, 0), (0.9, 0.25))  # 縁から切り口までと、切り口の傾き。もっと多くの条件は 検証/切り口の確認.py
+
+
+def _cut_end(job):
+    """正しい縁の外側に切り口を付け、第1パスからやり直す"""
+    work, stem, roll = job
+    a = load(work, stem)
+    true = decide(a, roll, FrameSettings()).box
+    strip = a.strip.astype(np.float32)
+    level = np.median([strip[:, (np.abs(wrap(_u(a))) < 0.5)][r] for r in (180, 1307)])  # 送り穴の中の明るさ
+    v = np.linspace(-1.6, 1.6, len(strip))[:, None]  # コマの高さで ±1
+    out = []
+    for side, edge in ((-1, true.left.mid), (1, true.right.mid)):
+        for distance, slant in ENDS:
+            x = side * (_u(a)[None] - edge) - distance - slant * v  # 切り口から外への距離
+            if (x[len(x) // 2] > 0).sum() < 20:
+                continue  # 切り口の外がほとんど写らない
+            cut = np.where(x > 0, level, strip - 0.1 * ((x > -0.12) & (x <= 0)))
+            cut = np.where(strip < C.END_DARK, strip, cut).astype(np.float32)
+            covered, film = cover_film_ends(cut, a.u0, a.visible)
+            ways = []
+            for s, ends in ((covered, film), (cut, a.film)):  # 対策あり / なし
+                b = _solo(replace(a, strip=s, film=ends))
+                d = decide(b, roll, FrameSettings())
+                ways.append((d.confidence, _lr_error(d.box, true.left.mid, true.right.mid)))
+            found = tuple(np.isfinite(film)) == ((True, False) if side < 0 else (False, True))
+            out.append((stem, side, distance, slant, found, *ways))
+    return out
+
+
+def _u(a):
+    return a.u0 + (np.arange(a.strip.shape[1]) + 0.5) / C.STRIP_PPM
+
+
+def test_film_end_is_not_taken_for_an_edge(data, auto, ex):
+    """縁の外0.3〜0.9mmに切り口を付けても、誤った枠が確認なしで通らない(設計書4.3)"""
+    names = [n for n, d in auto.items() if d.confidence is HIGH][::3]
+    done = [x for r in ex.map(_cut_end, [(data.work, n, data.roll(n)) for n in names]) for x in r]
+    assert len(done) > 120
+    assert not [x[:4] for x in done if not x[4]]  # 切り口を、付けた側だけに見つける
+
+    def passed(k):
+        return [x for x in done if x[k][0] is not REVIEW and round(x[k][1], 3) > 0.3]
+
+    assert len(passed(6)) > 40  # この試験が、誤る条件を作れていること
+    assert not passed(5), [(*x[:4], x[5]) for x in passed(5)]
+    assert sum(x[5][0] is REVIEW for x in done) < len(done) * 0.15
 
 
 # ---------------------------------------------------------------- 位相の狂い、置いた向き
