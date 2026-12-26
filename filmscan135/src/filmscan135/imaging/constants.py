@@ -90,6 +90,7 @@ COARSE_V = (2.4, 25.8)
 COARSE_WINDOW = 0.30  # 段差を測る、内外それぞれの幅
 COARSE_GAP = 0.05  # 内外それぞれ、縁から空ける幅
 COARSE_WIDTHS = (36.2, 37.4)  # コマ長の範囲
+COARSE_ROLL = 0.30  # ロールのコマ長で探すときの、前後の幅
 COARSE_WIDTH_STEP = 0.1
 COARSE_BOW = 0.35
 COARSE_STEP = 0.05  # コマの中心の刻み

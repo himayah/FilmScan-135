@@ -10,8 +10,9 @@ from film import BASE, GOOD_LATTICE, PPM, Film, analysis, failed, film_map, ln_s
 from filmscan135.core.models import Confidence, EdgeSource, FrameSettings, RollValues
 from filmscan135.imaging import constants as C
 from filmscan135.imaging import pipeline as P
-from filmscan135.imaging.frame_finder import _vote, refine_lr, refine_tb
+from filmscan135.imaging.frame_finder import _vote, coarse, refine_lr, refine_tb
 from filmscan135.imaging.pipeline import candidates, decide
+from filmscan135.imaging.strip import V0
 
 HIGH, ESTIMATED, REVIEW = Confidence.HIGH, Confidence.ESTIMATED, Confidence.REVIEW
 MEASURED, INFERRED = EdgeSource.MEASURED, EdgeSource.INFERRED
@@ -27,6 +28,12 @@ def errors(d, f: Film):
     b = d.box
     return np.abs([b.left.mid - (f.center - f.width / 2), b.right.mid - (f.center + f.width / 2),
                    b.top.mean - f.top, b.bottom.mean - f.bottom])
+
+
+def side_errors(d, f: Film) -> float:
+    """左右の辺の誤差の最大。中央だけでなく、上端と下端でも比べる(中央だけ合って、四隅が歪むことがある)"""
+    t = np.array([-1.0, 0.0, 1.0])
+    return max(np.abs(e.at(t) - (f.center + sign * f.width / 2)).max() for e, sign in ((d.box.left, -1), (d.box.right, 1)))
 
 
 def sources(d):
@@ -125,9 +132,120 @@ def test_wrong_phase_needs_review(plain, error):
     """ロール値が狂っていても、誤った枠を確かなものとして出さない"""
     f, a = plain
     d = decide(a, roll(phi=f.center + error), AUTO)
-    assert errors(d, f)[:2].max() < 0.3 or d.confidence is REVIEW
-    if abs(error) > 1:
+    assert side_errors(d, f) < 0.05 or d.confidence is REVIEW
+    if abs(error) > 2:  # これより近ければ、位相を狂わせても正しい縁に届く
         assert P.DISAGREE in d.reasons
+
+
+# ---------------------------------------------------------------- コマ長の範囲と、単独判定との食い違い
+
+
+@pytest.mark.parametrize("width, near_roll", [(35.6, True), (35.8, True), (36.0, False), (36.4, False), (37.6, False), (37.8, True)])
+def test_search_range_follows_a_distant_width(width, near_roll):
+    """ロールのコマ長が既定の範囲(36.2〜37.4)から大きく外れたときだけ、その前後0.3mmを探す"""
+    assert P._search_widths(width) == ((width - 0.3, width + 0.3) if near_roll else C.COARSE_WIDTHS)
+
+
+@pytest.mark.parametrize("shift", [-1.0, -0.6, -0.3, 0.0, 0.3, 0.6, 1.0])
+def test_camera_with_short_frames(shift):
+    """コマ長が既定の範囲より短く、コマの間隔も一定でないカメラ(fs005)。片側を見失わないこと"""
+    f = Film(width=35.4, center=1.0 + shift)
+    d = decide(analysis(f), roll(width=35.4), AUTO)
+    assert (d.confidence, d.reasons) == (HIGH, ())
+    assert sources(d) == (MEASURED,) * 4 and errors(d, f).max() < 0.05 and side_errors(d, f) < 0.05
+
+
+@pytest.mark.parametrize("away", [0.5, 0.8, 0.95, 1.1])
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_edge_a_little_outside_the_range_is_not_bent(away, sign):
+    """縁が精密化の範囲(±0.7mm)の少し外にあっても、傾きと弓で無理に届かせず、まっすぐなまま見つける"""
+    f = Film()
+    s = ln_strip(f)
+    t = np.array([-1.0, 0.0, 1.0])
+    for e, true in zip(refine_lr(s, f.u[0], f.center + sign * away, f.width), refine_lr(s, f.u[0], f.center, f.width)):
+        assert np.abs(e.at(t) - true.at(t)).max() < 0.06 and e.score == pytest.approx(true.score, abs=0.01)
+
+
+def test_second_fit_needs_a_clear_edge():
+    """縁のない所では、当てはめ直した結果を使わない(弱い線を追いかけない)"""
+    f = Film(left_step=0.0, neighbors=False)
+    s = ln_strip(f)
+    for shift in np.arange(-3, 3.1, 0.25):
+        start = f.center + shift - f.width / 2
+        left, _ = refine_lr(s, f.u[0], f.center + shift, f.width)
+        assert abs(left.pos - start) <= C.LR_RANGE + 1e-6 and left.score < C.STRONG
+
+
+def test_bowed_edge_near_the_end_of_the_range_is_kept():
+    """弓の大きい縁は、当てはめ直しの狭い範囲では表せない。得点が下がるなら、元の縁を使う"""
+    f = Film()
+    s = ln_strip(f)
+    v = V0 + (np.arange(len(s)) + 0.5) / PPM
+    bend = 0.35 * (1 - np.clip((v - 14.1) / 11.9, -1, 1) ** 2)
+    bent = np.stack([np.roll(row, round(x * PPM)) for row, x in zip(s, bend)])
+    for e, true in zip(refine_lr(bent, f.u[0], f.center + 0.6, f.width), refine_lr(bent, f.u[0], f.center, f.width)):
+        assert abs(true.bow) == pytest.approx(0.35, abs=0.06)
+        assert (e.tilt, e.bow, e.score) == pytest.approx((true.tilt, true.bow, true.score))
+        assert e.pos == pytest.approx(true.pos)
+
+
+def test_solo_position_misled_by_a_line_beside_the_frame():
+    """隣のコマとの境の線に、既定の範囲のコマ長がちょうど合ってしまう(0579)。ロールのコマ長で探し直せば正しい"""
+    f = Film(width=35.6, left_step=0.25, neighbors=False)
+    strip = ln_strip(f)
+    u = f.u[0] + (np.arange(strip.shape[1]) + 0.5) / PPM
+    strip[:, u < f.center - f.width / 2 - 1.6] += 0.1
+    c = coarse(strip, *f.u)
+    a = replace(analysis(f), strip=strip.astype(np.float16), coarse_c=c.center, coarse_margin=c.margin)
+    assert abs(a.coarse_c - f.center) > C.AGREE  # この試験が、単独判定の誤りを作れていること
+    d = decide(a, roll(width=35.6), AUTO)
+    assert (d.confidence, d.reasons) == (HIGH, ()) and side_errors(d, f) < 0.1
+
+
+def test_manual_center_of_a_camera_with_short_frames():
+    """手動の位置から探すときも、ロールのコマ長に合わせる"""
+    f = Film(width=34.9)
+    a = analysis(f)
+    d = decide(a, roll(width=34.9, phi=3.0), FrameSettings(center_px=u_to_px(a.map, 1.3)))
+    assert d.confidence is HIGH and errors(d, f).max() < 0.05
+
+
+def test_disagreement_is_settled_by_the_width_of_the_roll(plain):
+    """単独判定だけが別の所を見つけたときは、ロールのコマ長だけで探し直して同じ位置になれば、要確認にしない"""
+    f, a = plain
+    d = decide(replace(a, coarse_c=a.coarse_c + 5), roll(), AUTO)
+    assert (d.confidence, d.reasons) == (HIGH, ()) and errors(d, f).max() < 0.03
+
+
+@pytest.mark.parametrize("film, width", [
+    (Film(left_step=0.0), 36.9),  # 片側は推定した縁
+    (Film(width=36.4), 36.9),  # 両側とも確かだが、コマ長がロールと0.5mm違う
+], ids=["推定した縁", "コマ長が違う"])
+def test_disagreement_stays_without_two_matching_edges(film, width):
+    """左右とも測れてコマ長も合うのでなければ、探し直しが一致しても信じない"""
+    a = analysis(film)
+    before = decide(a, roll(width=width), AUTO)
+    assert before.confidence is not REVIEW
+    d = decide(replace(a, coarse_c=a.coarse_c + 5), roll(width=width), AUTO)
+    assert (d.confidence, d.reasons) == (REVIEW, (*before.reasons, P.DISAGREE))
+
+
+def test_weak_measured_edge_does_not_settle_the_disagreement(plain):
+    """得点0.12未満の縁は、測れたことにしない"""
+    _, a = plain
+    strip = a.strip.astype(np.float32)
+    left, right = a.box0.left, a.box0.right
+    assert P._found_again(strip, a, left, right, 36.9)
+    assert not P._found_again(strip, a, replace(left, score=0.11), right, 36.9)
+    assert not P._found_again(strip, a, left, replace(right, source=INFERRED), 36.9)
+
+
+def test_disagreement_stays_when_the_second_search_disagrees(plain):
+    """左右とも測れてコマ長も合っていても、位相を使わない探し直しが別の所を選べば、位相の方を疑う"""
+    _, a = plain
+    strip = a.strip.astype(np.float32)
+    left, right = (replace(e, pos=e.pos + C.PITCH) for e in (a.box0.left, a.box0.right))
+    assert not P._found_again(strip, a, left, right, 36.9)
 
 
 def test_without_phase(plain):

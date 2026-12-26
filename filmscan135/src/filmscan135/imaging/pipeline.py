@@ -102,7 +102,7 @@ def decide(a: FrameAnalysis, roll: RollValues, s: FrameSettings) -> FrameDecisio
     strip = a.strip.astype(np.float32)
     near = None if s.center_px is None else float(px_to_film(a.map, s.center_px)[0, 0])
     ways = [roll, turned_roll(roll)] if roll.turned else [roll]
-    c = coarse(strip, a.u0, a.u1, [w.phi for w in ways if w.phi is not None], near)
+    c = coarse(strip, a.u0, a.u1, [w.phi for w in ways if w.phi is not None], near, _search_widths(roll.width))
 
     left, right = refine_lr(strip, a.u0, c.center, c.width)
     weakest = min(left.score, right.score)  # 置き換える前の得点
@@ -114,7 +114,7 @@ def decide(a: FrameAnalysis, roll: RollValues, s: FrameSettings) -> FrameDecisio
     review += doubts
     if near is None and c.margin < C.MARGIN_MIN:
         review.append(SMALL_MARGIN)
-    if near is None and abs(c.center - a.coarse_c) >= C.AGREE:
+    if near is None and abs(c.center - a.coarse_c) >= C.AGREE and not _found_again(strip, a, left, right, roll.width):
         review.append(DISAGREE)
 
     top, bottom, turned = _find_tb(strip, a.u0, left, right, ways)
@@ -142,6 +142,34 @@ def decide(a: FrameAnalysis, roll: RollValues, s: FrameSettings) -> FrameDecisio
     d = FrameDecision(box, conf, (*reasons, *review), turned)
     _log_decision(a, d, c, near)
     return d
+
+
+def _roll_widths(width: float) -> tuple[float, float]:
+    return width - C.COARSE_ROLL, width + C.COARSE_ROLL
+
+
+def _search_widths(width: float) -> tuple[float, float]:
+    """粗探索のコマ長の範囲。ロールのコマ長が既定の範囲から大きく外れたカメラでだけ、ロールのコマ長の前後にする。
+
+    いつもロールのコマ長に合わせると、フォルダの中にコマ長の違うコマがあるときに誤る
+    """
+    lo, hi = _roll_widths(width)
+    away = hi < C.COARSE_WIDTHS[0] or lo > C.COARSE_WIDTHS[1]
+    return (lo, hi) if away else C.COARSE_WIDTHS
+
+
+def _found_again(strip: np.ndarray, a: FrameAnalysis, left: EdgeCurve, right: EdgeCurve, width: float) -> bool:
+    """単独判定と食い違ったコマで、位相を使わず、ロールのコマ長だけで探し直しても同じ位置になるか。
+
+    単独判定は、既定の範囲と違うコマ長のコマや、隣のコマの縁で誤ることがある。ただし、ロール値の方が
+    誤っているかもしれないので、左右とも測れていて、コマ長も合うときだけ信じる(推定した縁は、コマ長が合って当たり前)
+    """
+    if not (left.source is right.source is EdgeSource.MEASURED and min(left.score, right.score) >= C.WEAK
+            and abs(right.mid - left.mid - width) <= C.WEAK_WIDTH):
+        return False
+    c = coarse(strip, a.u0, a.u1, widths=_roll_widths(width))
+    l, r = refine_lr(strip, a.u0, c.center, c.width)
+    return abs((l.mid + r.mid) - (left.mid + right.mid)) / 2 < C.AGREE
 
 
 def _settle_lr(left: EdgeCurve, right: EdgeCurve, center: float, width: float,

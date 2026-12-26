@@ -52,10 +52,11 @@ class Coarse:
     center: float
     width: float
     margin: float  # 1mm以上離れた次点との得点差。次点になる候補がなければ inf
+    widths: tuple[float, float] = C.COARSE_WIDTHS  # 探したコマ長の範囲
 
     @property
     def at_width_limit(self) -> bool:
-        lo, hi = C.COARSE_WIDTHS
+        lo, hi = self.widths
         half = C.COARSE_WIDTH_STEP / 2
         return self.width < lo + half or self.width > hi - half
 
@@ -78,10 +79,10 @@ def _along_bow(votes: np.ndarray, shifts: np.ndarray) -> np.ndarray:
 
 
 def coarse(strip: np.ndarray, u0: float, u1: float, phis: list[float] | None = None,
-           near: float | None = None) -> Coarse:
+           near: float | None = None, widths: tuple[float, float] = C.COARSE_WIDTHS) -> Coarse:
     """36mm枠の左右の縁と、38mm離れた隣のコマの縁を同時に照合する。
 
-    phis: 許す位相の一覧(空なら制限しない)。near: 手動の中心。あれば位相は見ない
+    phis: 許す位相の一覧(空なら制限しない)。near: 手動の中心。あれば位相は見ない。widths: コマ長の範囲
     """
     s = C.COARSE_PPM
     half = cv2.resize(strip, None, fx=s / _S, fy=s / _S, interpolation=cv2.INTER_AREA)
@@ -101,7 +102,7 @@ def coarse(strip: np.ndarray, u0: float, u1: float, phis: list[float] | None = N
 
     best = np.full(len(centers), -np.inf)
     width = np.zeros(len(centers))
-    lo, hi = C.COARSE_WIDTHS
+    lo, hi = widths
     for w in np.arange(lo, hi + C.COARSE_WIDTH_STEP / 2, C.COARSE_WIDTH_STEP):
         a, b = centers - w / 2, centers + w / 2
         score = (at(left, a) + at(right, b) + at(left, a + C.FRAME_PITCH) + at(right, b - C.FRAME_PITCH)).max(0)
@@ -115,7 +116,7 @@ def coarse(strip: np.ndarray, u0: float, u1: float, phis: list[float] | None = N
         best[np.min([np.abs(wrap(centers - p)) for p in phis], 0) >= C.PHASE_TOL] = -np.inf
     i = int(np.argmax(best))
     other = best[np.abs(centers - centers[i]) > C.COARSE_ALT].max()
-    return Coarse(float(centers[i]), float(width[i]), float(best[i] - other))
+    return Coarse(float(centers[i]), float(width[i]), float(best[i] - other), widths)
 
 
 # ---------------------------------------------------------------- 精密化
@@ -151,13 +152,24 @@ def _refine(step: np.ndarray, pos: float, origin: float, t: np.ndarray, reach: f
 
 
 def refine_lr(strip: np.ndarray, u0: float, center: float, width: float) -> tuple[EdgeCurve, EdgeCurve]:
-    """左右の縁。t は幅方向"""
+    """左右の縁。t は幅方向。
+
+    縁が探す範囲の少し外にあると、傾きと弓で無理に届かせるので、中央は合っても四隅が歪む。範囲の端の近くで
+    見つけた縁は、そこからもう一度当てはめ、はっきりした縁としてもっとよく合えば、そちらを使う
+    """
     x = _rows(strip, C.LR_V, _S)
     step = _step(x, round(C.REFINE_WINDOW * _S), 0)
     t = np.linspace(-1, 1, len(x))
-    left, right = (_refine(sign * step, center + sign * width / 2, u0, t, C.LR_RANGE, C.LR_TILT, C.LR_BOW)
-                   for sign in (-1, 1))
-    return left, right
+
+    def find(sign):
+        start = center + sign * width / 2
+        e = _refine(sign * step, start, u0, t, C.LR_RANGE, C.LR_TILT, C.LR_BOW)
+        if abs(e.pos - start) < C.LR_RANGE - C.LR_TILT - C.REFINE_STEP / 2:
+            return e
+        again = _refine(sign * step, e.mid, u0, t, C.LR_TILT, C.LR_TILT, C.LR_BOW)
+        return again if again.score >= C.STRONG and again.score > e.score + C.EDGE_TIE else e
+
+    return find(-1), find(1)
 
 
 def refine_tb(strip: np.ndarray, u0: float, left: float, right: float, top: float, bottom: float,
