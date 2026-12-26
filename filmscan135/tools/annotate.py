@@ -1,15 +1,18 @@
 """四辺の正解を、目で見て記録する(設計書11.3)。
 
     python tools/annotate.py 写真のフォルダ [--out 正解.json] [--redo IMG_0001.HEIC ...]
+    python tools/annotate.py 写真のフォルダ --review [IMG_0001.HEIC ...] [--from IMG_0010.HEIC]
 
 送り穴だけを使って傾きを直した帯を表示する。検出した枠は出さない(正解が検出結果に引きずられるため)。
 辺ごとに、だいたいの位置をクリックして拡大し、縁の上をもう一度クリックする。縁の線の上ならどこでもよい。
 1コマ終わるごとに保存し、次に起動したときは続きから始まる。
+--review は、前の記録を1コマずつ見直す。直す辺だけを選んで記録し直せる。前の記録は「正解_見直し前.json」に残す。
 """
 
 from __future__ import annotations
 
 import argparse
+import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,7 +31,10 @@ WINDOW = "annotate"
 HEADER = 64  # 説明を書く、上の帯の高さ [px]
 ZOOM_MM = (8.0, 5.0)  # 拡大して見せる範囲
 NAMES = {"L": "左の辺", "R": "右の辺", "T": "上の辺", "B": "下の辺"}
-MARK, CURSOR = (255, 200, 0), (0, 220, 255)  # BGR
+MARK, CURSOR, OLD = (255, 200, 0), (0, 220, 255), (80, 80, 255)  # BGR
+BOOST = (None, 0.12, 0.04)  # 濃淡の強調。白から黒までの明るさの差(自然対数)。None=強調しない
+BOOST_BLUR, BOOST_SMOOTH = 0.04, 0.75  # 強調するとき、粒子をならす幅と、照明のむらを測る幅 [mm]
+HOLE_STEP = 0.15  # 中央値よりこれ以上明るい所は送り穴とみなす(自然対数)
 KEY_ESC, KEYS_ENTER = 27, (13, 10, 32)
 
 
@@ -57,6 +63,8 @@ class Annotator:
     def __init__(self, gray: np.ndarray, m: FilmMap, window: tuple[int, int] = (1400, 860)):
         self.gray, self.map, self.window = gray, m, window
         self.marks: dict[str, tuple[float, float] | None] = {}  # 元画像の画素。None=読めない
+        self.boost = 0  # BOOST の番号
+        self._old: tuple[str, tuple[float, float] | None] | None = None  # 記録し直している辺と、前の記録
         u0, u1 = u_range(m, gray.shape)
         ppm = min(window[0] / (u1 - u0), window[1] / (V1 - V0))
         self.overview = View(u0, V0, ppm, (round((u1 - u0) * ppm), round((V1 - V0) * ppm)))
@@ -81,25 +89,51 @@ class Annotator:
             return
         u, v = self.view.to_film(x, y)
         if not self.zoomed:
-            ppm = min(self.window[0] / ZOOM_MM[0], self.window[1] / ZOOM_MM[1])
-            w, h = (round(mm * ppm) for mm in ZOOM_MM)
-            self._show(View(u - w / ppm / 2, v - h / ppm / 2, ppm, (w, h)))
+            self._zoom(u, v)
             return
         px, py = film_to_px(self.map, [[u, v]])[0]
         if 0 <= px <= self.gray.shape[1] - 1 and 0 <= py <= self.gray.shape[0] - 1:  # 写真の外は記録しない
-            self.marks[self.edge] = (round(float(px), 2), round(float(py), 2))
-            self._show(self.overview)
+            self._record((round(float(px), 2), round(float(py), 2)))
+
+    def _zoom(self, u: float, v: float) -> None:
+        ppm = min(self.window[0] / ZOOM_MM[0], self.window[1] / ZOOM_MM[1])
+        w, h = (round(mm * ppm) for mm in ZOOM_MM)
+        self._show(View(u - w / ppm / 2, v - h / ppm / 2, ppm, (w, h)))
+
+    def _record(self, p: tuple[float, float] | None) -> None:
+        self.marks[self.edge] = p
+        self._old = None
+        self._show(self.overview)
 
     def skip(self) -> None:
         if self.edge is not None:
-            self.marks[self.edge] = None
-            self._show(self.overview)
+            self._record(None)
 
     def undo(self) -> None:
-        """拡大していればやめる。していなければ、最後に記録した辺を消す"""
-        if not self.zoomed and self.marks:
+        """記録し直していれば、前の記録に戻す。拡大していればやめる。していなければ、最後に記録した辺を消す"""
+        if self._old:
+            edge, self.marks[edge] = self._old
+            self._old = None
+        elif not self.zoomed and self.marks:
             self.marks.popitem()
         self._show(self.overview)
+
+    def redo(self, edge: str) -> None:
+        """4辺とも終わった後で、1つの辺だけを記録し直す。前の記録の所を拡大する"""
+        if self.edge is not None:
+            return
+        p = self.marks.pop(edge)
+        self._old = edge, p
+        if p is None:
+            self._show(self.overview)
+        else:
+            self._zoom(*px_to_film(self.map, p)[0])
+
+    def change_boost(self) -> None:
+        """濃淡の強調を、なし → 弱 → 強 の順に切り替える"""
+        self.boost = (self.boost + 1) % len(BOOST)
+        self._picture = None
+        self._show(self.view)
 
     def image(self, title: str = "", cursor: tuple[int, int] | None = None) -> np.ndarray:
         if self._base is None:
@@ -119,6 +153,9 @@ class Annotator:
         g = resample(self.gray, self.map, view.u0, view.u0 + w / view.ppm, view.v0, view.v0 + h / view.ppm,
                      view.ppm * fine)
         ln = np.log(np.maximum(cv2.resize(g, (w, h), interpolation=cv2.INTER_AREA).astype(np.float32), 3))
+        if BOOST[self.boost] and (ln > np.log(3.5)).any():
+            axes = (0, 1) if view is self.overview else (1,) if self.edge in "LR" else (0,)
+            return _boosted(ln, view.ppm, BOOST[self.boost], axes)
         seen = ln[ln > np.log(3.5)]
         lo, hi = np.percentile(seen, [1, 99]) if len(seen) else (0, 1)
         return np.uint8(np.clip((ln - lo) / max(hi - lo, 0.05), 0, 1) * 255)
@@ -134,20 +171,47 @@ class Annotator:
         w, h = view.size
         img = np.zeros((h + HEADER, w, 3), np.uint8)
         img[HEADER:] = picture[..., None]
-        for p in self.marks.values():
+        for p, color in (*((p, MARK) for p in self.marks.values()), (self._old and self._old[1], OLD)):
             if p is not None:
                 at = view.to_window(*px_to_film(self.map, p)[0])
-                cv2.drawMarker(img, at, MARK, cv2.MARKER_CROSS, 24, 2)
+                cv2.drawMarker(img, at, color, cv2.MARKER_CROSS, 24, 2)
         return draw_text(img, (8, 6), f"{title}  {self._guide()}", 20)
 
     def _guide(self) -> str:
         done = "  ".join(f"{NAMES[k]}:{'読めない' if p is None else '済'}" for k, p in self.marks.items())
+        boost = f"C: 濃淡の強調({('なし', '弱', '強')[self.boost]})"
         if self.edge is None:
-            return f"{done}\nEnter: 保存して次のコマへ   Z: 1つ戻す   Q: 終了"
+            return (f"{done}\nEnter: 保存して次のコマへ   L・R・T・B: 左・右・上・下の辺を記録し直す   {boost}   "
+                    "Z: 1つ戻す   Q: 終了")
+        back = "前の記録(赤)のままにする" if self._old else "拡大をやめる" if self.zoomed else "1つ戻す"
         if self.zoomed:
-            return f"【{NAMES[self.edge]}】 縁の線の上をクリック\n右クリックかZ: 拡大をやめる   N: 読めない   Q: 終了"
+            return (f"【{NAMES[self.edge]}】 縁の線の上をクリック\n"
+                    f"右クリックかZ: {back}   {boost}   N: 読めない   Q: 終了")
         return (f"【{NAMES[self.edge]}】 だいたいの位置をクリックして拡大   {done}\n"
-                "N: 読めない   Z: 1つ戻す   Q: 終了")
+                f"N: 読めない   {boost}   Z: {back}   Q: 終了")
+
+
+def _boosted(ln: np.ndarray, ppm: float, span: float, axes: tuple[int, ...]) -> np.ndarray:
+    """ごく薄い像が見えるように、付近の最も明るい所(未露光部)を白、それより span だけ暗い所を黒にした画像
+
+    照明のむらは、axes が 0 なら列ごと、1 なら行ごとに測って除く。縁と平行に測ると縁の段差まで消えるので、
+    拡大したときは縁と直角の向きだけにする
+    """
+    seen = ln > np.log(3.5)
+    usable = seen & (ln < np.median(ln[seen]) + HOLE_STEP)
+    around = 2 * int(np.ceil(3 * BOOST_BLUR * ppm)) + 1  # 写真の外や送り穴が、ならすとにじむ範囲。むらを測るのに使わない
+    usable = cv2.erode(np.uint8(usable), np.ones((around, around), np.uint8)) > 0
+    x = cv2.GaussianBlur(ln, (0, 0), BOOST_BLUR * ppm)
+    if not usable.any():
+        x, axes = x - np.median(x[seen]), ()
+    for axis in axes:
+        lines, keep = (x, usable) if axis == 1 else (x.T, usable.T)
+        ref = np.array([np.percentile(q[k], 90) if k.any() else np.nan for q, k in zip(lines, keep)])
+        known = np.flatnonzero(np.isfinite(ref))
+        ref = np.interp(np.arange(len(ref)), known, ref[known]).astype(np.float32)[:, None]
+        ref = cv2.GaussianBlur(ref, (1, 0), sigmaX=1, sigmaY=BOOST_SMOOTH * ppm, borderType=cv2.BORDER_REPLICATE)
+        x = x - (ref if axis == 1 else ref.T)
+    return np.uint8(np.clip(x / span + 0.8, 0, 1) * 255)
 
 
 def annotate(a: Annotator, title: str) -> bool:
@@ -172,22 +236,37 @@ def annotate(a: Annotator, title: str) -> bool:
             a.skip()
         elif key in (*map(ord, "zZ"), KEY_ESC):
             a.undo()
+        elif key in map(ord, "cC"):
+            a.change_boost()
+        elif key in map(ord, "lrtbLRTB"):
+            a.redo(chr(key).upper())
         elif key in KEYS_ENTER and a.edge is None:
             return True
 
 
-def run(folder: Path, out: Path, redo: list[str], window: tuple[int, int]) -> int:
+def run(folder: Path, out: Path, redo: list[str], window: tuple[int, int], review: list[str] | None = None,
+        start: str | None = None) -> int:
+    """review: 見直すファイル名。空なら全部、None なら見直しをしない"""
     paths = list_images(folder)
     if not paths:
         print("写真が見つかりません:", folder)
         return 1
-    unknown = set(redo) - {p.name for p in paths}
+    unknown = {*redo, *(review or []), *([start] if start else [])} - {p.name for p in paths}
     if unknown:
-        print("--redo のファイルがありません:", ", ".join(sorted(unknown)))
+        print("指定したファイルがありません:", ", ".join(sorted(unknown)))
         return 1
     frames = load_truth(out)
-    todo = [p for p in paths if p.name in redo or not all(k in frames.get(p.name, {}) for k in EDGES)]
-    print(f"{len(paths)}枚のうち、残り{len(todo)}枚。保存先: {out}")
+    done = {name for name, f in frames.items() if all(k in f for k in EDGES)}
+    if review is None:
+        todo = [p for p in paths if p.name in redo or p.name not in done]
+    else:
+        todo = [p for p in paths if p.name in done and (not review or p.name in review)]
+        backup = out.with_name(f"{out.stem}_見直し前{out.suffix}")
+        if todo and not backup.exists():  # 2回目からは、最初の記録を残す
+            shutil.copy2(out, backup)
+    if start:
+        todo = [p for p in todo if paths.index(p) >= [q.name for q in paths].index(start)]
+    print(f"{len(paths)}枚のうち、{'見直すのは' if review is not None else '残り'}{len(todo)}枚。保存先: {out}")
     for i, p in enumerate(todo, 1):
         try:
             gray = encoded_gray(load_rgb(p))
@@ -196,8 +275,12 @@ def run(folder: Path, out: Path, redo: list[str], window: tuple[int, int]) -> in
             print(f"{p.name}: {ex.user_message}。飛ばします")
             continue
         a = Annotator(gray, m, window)
+        if review is not None:
+            a.marks = {k: frames[p.name][k] and tuple(frames[p.name][k]) for k in EDGES}
         if not annotate(a, f"{p.name} ({i}/{len(todo)})"):
             print("終了しました。途中のコマは保存していません")
+            if review is not None:
+                print("続きから見直すには、--review に加えて --from", p.name)
             break
         frames[p.name] = {"size": [gray.shape[1], gray.shape[0]], **a.marks}
         save_truth(out, frames)
@@ -212,12 +295,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("folder", type=Path, help="写真のフォルダ")
     ap.add_argument("--out", type=Path, help=f"保存先(既定は 写真のフォルダの {TRUTH_NAME})")
     ap.add_argument("--redo", nargs="+", default=[], metavar="ファイル名", help="記録し直す写真")
+    ap.add_argument("--review", nargs="*", metavar="ファイル名", help="前の記録を見直す(名前を省くと全部)")
+    ap.add_argument("--from", dest="start", metavar="ファイル名", help="この写真から始める")
     ap.add_argument("--window", type=int, nargs=2, default=(1400, 860), metavar=("幅", "高さ"), help="窓の大きさ")
     a = ap.parse_args(argv)
     if not a.folder.is_dir():
         ap.error(f"フォルダがありません: {a.folder}")
     try:
-        return run(a.folder, a.out or a.folder / TRUTH_NAME, a.redo, tuple(a.window))
+        return run(a.folder, a.out or a.folder / TRUTH_NAME, a.redo, tuple(a.window), a.review, a.start)
     except TruthError as ex:  # 読めない記録を上書きしない
         print(ex)
         return 1

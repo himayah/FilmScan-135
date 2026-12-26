@@ -38,6 +38,7 @@ WEAK_EDGES = "左右の縁がどちらも弱い(ほぼ未露光・かぶり等)"
 WEAK_BUT_CLEAR = "左右の縁が弱いので、コマの間の素抜けで位置を確かめた"
 INFER_CONFLICT = "推定した縁の位置が、コマ長と位相で食い違う"
 OWN_LINE = "隣のコマから決めた縁と違う所に、縁らしい線がある"
+NO_WIDTH = "ロールのコマ長を測れていないので、推定した縁を信じられない"
 SMALL_MARGIN = "次点の位置と得点差が小さい"
 DISAGREE = "単独判定とロール位相を使った判定が異なる"
 CUT = "コマの端が写真に写っていない"
@@ -148,6 +149,8 @@ def decide(a: FrameAnalysis, roll: RollValues, s: FrameSettings) -> FrameDecisio
             left, right = _by_width(left, right, roll.width)
         if near is None:
             review.append(INFER_CONFLICT)
+    if roll.n_frames < C.ROLL_MIN and EdgeSource.INFERRED in (left.source, right.source):
+        review.append(NO_WIDTH)  # コマ長は既定値なので、カメラによっては2mm以上違う
     review += unsure
 
     top, bottom, turned = _find_tb(strip, a.u0, left, right, ways)

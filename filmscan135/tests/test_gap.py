@@ -189,6 +189,15 @@ def test_inference_without_the_phase():
     assert e.mid == pytest.approx(20.0 - 36.9) and not clash
 
 
+@pytest.mark.parametrize("n, conf, reasons", [(2, REVIEW, (P.LEFT_INFERRED, P.NO_WIDTH)), (3, ESTIMATED, (P.LEFT_INFERRED,))])
+@pytest.mark.parametrize("manual", [False, True])
+def test_inference_needs_a_measured_width(n, conf, reasons, manual):
+    """基準のコマが足りなければ、コマ長は既定値。手で位置を決めても、コマ長が正しいとは限らない"""
+    s = FrameSettings(center_px=u_to_px(film_map(), 1.0)) if manual else AUTO
+    d = decide(analysis(ONE_SIDE), roll(phi=None, n_frames=n), s)
+    assert (d.confidence, d.reasons) == (conf, reasons)
+
+
 def test_two_inferences_clash():
     """コマ長と位相のどちらかが誤っている。コマ長だけで置き、要確認にする"""
     d = decide(analysis(ONE_SIDE), roll(width=36.1), AUTO)
@@ -342,10 +351,11 @@ def test_flat_strip_does_not_crash():
 
 
 def for_reference(r):
-    return dict(phi=r.phi, W=r.width, T=r.top, B=r.bottom, W_sd=r.width_sd, phi_sd=r.phase_sd, gap=r.gap)
+    return dict(phi=r.phi, W=r.width, T=r.top, B=r.bottom, W_sd=r.width_sd, phi_sd=r.phase_sd, gap=r.gap,
+                n=r.n_frames)
 
 
-@pytest.mark.parametrize("seed", range(24))
+@pytest.mark.parametrize("seed", range(30))
 def test_same_as_reference(reference, seed):
     """薄い像、片側だけ弱い縁、狂ったロール値を、いろいろに組み合わせる"""
     g = np.random.default_rng(seed)
@@ -357,6 +367,8 @@ def test_same_as_reference(reference, seed):
         r = roll(phi=float((f.center + g.choice([0, 0, 0, 0.3, 1.0])) % C.PITCH), width=f.width + float(g.choice([0, 0, 0.4, -0.9])),
                  width_sd=float(g.choice([0.05, 0.4])), phase_sd=float(g.choice([0.05, 0.3])),
                  gap=None if g.random() < 0.3 else C.FRAME_PITCH - f.width)
+        if seed >= 24:  # 基準のコマが足りないロール
+            r = roll(phi=None, n_frames=2)
         a = analysis(f)
         a = replace(a, coarse_c=a.coarse_c + float(g.choice([0, 0, 4.75])))
         strip = a.strip.astype(np.float32)

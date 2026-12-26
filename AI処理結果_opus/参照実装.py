@@ -450,6 +450,7 @@ def decide(L, u0, u1, c0, roll, near=None, info=None):
         k, o, sg, x = clash
         if not any("切り口" in w for w in why): e[k] = put(x, -e[o]["bow"], e[k]["s"]); mL, mR = middle(e["L"]), middle(e["R"])
         if near is None: conf = "REVIEW"; why.append("推定した縁の位置が、コマ長と位相で食い違う")
+    if roll["n"] < 3 and "推定" in (src["L"], src["R"]): conf = "REVIEW"; why.append("ロールのコマ長を測れていないので、推定した縁を信じられない")      # コマ長は既定値
     if small: conf = "REVIEW"; why.append(f"次点の位置と得点差が小さい({margin:.2f})")
     if not agree: conf = "REVIEW"; why.append("単独判定とロール位相を使った判定が異なる")
     for v in ways:                                   # 置いた向きは、位相と上下辺が合う方

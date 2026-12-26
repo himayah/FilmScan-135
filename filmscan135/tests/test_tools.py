@@ -254,3 +254,112 @@ def test_truth_file_is_readable_json(tmp_path):
     common.save_truth(p, {"写真.jpg": {"size": [10, 10], "L": [1, 2], "R": None, "T": None, "B": None}})
     assert "写真.jpg" in p.read_text("utf8") and json.loads(p.read_text("utf8"))["schema_version"] == 1
     assert not list(tmp_path.glob("*.part"))
+
+
+# ---------------------------------------------------------------- 記録の見直しと、濃淡の強調
+
+
+@pytest.mark.parametrize("axis", [0, 1])
+@pytest.mark.parametrize("span", [0.12, 0.04])
+def test_boost_shows_a_faint_edge(axis, span):
+    """照明のむらより小さい段差でも、縁の位置を変えずに見えるようにする。送り穴が写っていても白くつぶれない"""
+    ppm, step = 100, 0.02
+    along, across = (np.arange(n) / ppm for n in (500, 800))
+    ln = 4.5 + 0.05 * along[:, None] - step * (across > 4.0) + np.random.default_rng(0).normal(0, 0.01, (500, 800))
+    ln[:80, 100:300] += 0.5  # 送り穴
+    out = annotate._boosted((ln if axis == 1 else ln.T).astype(np.float32), ppm, span, (axis,))
+    out = (out if axis == 1 else out.T).astype(float)
+    base, picture = out[150:, 300:390].mean(), out[150:, 410:].mean()
+    assert base - picture == pytest.approx(255 * step / span, rel=0.15)
+    middle = (base + picture) / 2
+    assert abs(int(np.argmax(out[150:].mean(0)[350:] < middle)) + 350 - 400) <= 2
+    assert abs(out[180:230, 300:390].mean() - out[300:350, 300:390].mean()) < 20  # 照明のむらは残らない
+
+
+def test_boost_with_the_outside_of_the_photo():
+    """写真の外の黒が、近くの明るさに影響しない。写真がほとんど写っていなくても落ちない"""
+    ln = np.full((60, 90), 4.0, np.float32)
+    ln[:20] = ln[:, :10] = np.log(3)
+    for axes in ((0,), (1,), (0, 1)):
+        out = annotate._boosted(ln, 20, 0.12, axes)
+        assert np.abs(out[24:, 14:].astype(int) - 204).max() <= 2 and out[:16].max() == 0
+    ln[:] = np.log(3)
+    ln[30, 40] = 4.0
+    annotate._boosted(ln, 20, 0.12, (0, 1))
+
+
+def test_changing_the_boost_keeps_the_view(scene):
+    _, img, m = scene
+    a = annotate.Annotator(img, m)
+    first = a.image("a.png")
+    a.change_boost()
+    assert not np.array_equal(a.image("a.png"), first)
+    click_mm(a, -17, 14)
+    view = a.view
+    a.change_boost()
+    a.change_boost()
+    assert a.view is view and a.boost == 0
+    a.undo()
+    assert np.array_equal(a.image("a.png"), first)
+
+
+def test_redo_one_edge(scene):
+    """見直しでは、1つの辺だけを選んで直せる。やめれば前の記録が残る"""
+    _, img, m = scene
+    a = annotate.Annotator(img, m)
+    a.redo("L")  # 4辺そろうまでは効かない
+    assert a.edge == "L" and not a.zoomed
+    for k in "LRB":
+        mark(a, k, *MM[k]) if k != "B" else a.skip()
+    mark(a, "B", *MM["B"])
+    before = dict(a.marks)
+    assert before["T"] is None
+
+    a.redo("R")
+    assert a.zoomed and a.edge == "R"
+    assert (a.image("a.png") == annotate.OLD).all(-1).any()  # 前の記録を示す
+    a.undo()
+    assert a.marks == before and a.edge is None and not a.zoomed
+    a.redo("R")
+    click_mm(a, MM["R"][0] + 0.5, MM["R"][1])
+    assert a.edge is None and a.marks["R"][0] != before["R"][0]
+    assert {k: v for k, v in a.marks.items() if k != "R"} == {k: v for k, v in before.items() if k != "R"}
+
+    a.redo("T")  # 前は読めなかった辺は、全体から選ぶ
+    assert not a.zoomed and a.edge == "T"
+    click_mm(a, *MM["T"])
+    a.undo()
+    assert a.marks["T"] is None and a.edge is None
+
+
+def test_review_main_loop(photos, monkeypatch, capsys):
+    folder, _ = photos
+    path = folder / "正解.json"
+    names = [f"IMG_{i}.png" for i in range(4)]
+    old = {n: {"size": [1920, 1300], "L": [300.0, 600.0], "R": None, "T": [900.0, 200.0], "B": [900.0, 1100.0]} for n in names[:3]}
+    common.save_truth(path, old)
+    for name in ("namedWindow", "imshow", "setMouseCallback"):
+        monkeypatch.setattr(cv2, name, lambda *a: None)
+    monkeypatch.setattr(cv2, "getWindowProperty", lambda *a: 1)
+    monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
+
+    def press(*keys):
+        it = iter([ord(k) if isinstance(k, str) else k for k in keys])
+        monkeypatch.setattr(cv2, "waitKey", lambda _: next(it))
+
+    # 1枚目はそのまま、2枚目は左を「読めない」に直し、3枚目の途中で終わる。記録のない4枚目は対象にしない
+    press(13, "c", "l", "n", 13, "l", "q")
+    assert annotate.main([str(folder), "--review"]) == 0
+    assert "見直すのは3枚" in (said := capsys.readouterr().out) and "--from IMG_2.png" in said
+    now = common.load_truth(path)
+    assert now == {**old, "IMG_1.png": {**old["IMG_1.png"], "L": None}}
+    backup = folder / "正解_見直し前.json"
+    assert common.load_truth(backup) == old
+
+    press("l", "n", 13)  # 続きから。最初の記録は残したまま
+    assert annotate.main([str(folder), "--review", "--from", "IMG_2.png"]) == 0
+    assert common.load_truth(path)["IMG_2.png"]["L"] is None and common.load_truth(backup) == old
+
+    press(13)
+    assert annotate.main([str(folder), "--review", "IMG_0.png"]) == 0
+    assert annotate.main([str(folder), "--review", "ない.png"]) == 1
