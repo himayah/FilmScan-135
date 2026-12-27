@@ -788,6 +788,25 @@ def test_resuming_keeps_what_to_check(s, folder, analyses):
     assert t.replaced == [] and t.unapproved == []
 
 
+def test_discarding_keeps_what_to_check(s, folder, analyses):
+    """ロール値の計算に失敗したとき。フォルダを読めなくても始める前に戻り、外した確定の知らせも失わない"""
+    weak, _ = prepared(s)
+    (folder / WEAK).write_bytes(b"another photo")
+    t = RollSession(folder)
+    for path in t.start_analysis():
+        t.add_analysis(t.number, analyses[path.name])
+    job = t.settle_job()
+    t.unapproved.append(HIGH1)
+    away = folder.rename(folder.with_name("外したメモリ"))
+    t.discard_analysis()
+    assert not t.analyzing and t.not_analyzed == NAMES and not t.finish_analysis(job, job.run())
+    away.rename(folder)
+    (folder / WEAK).write_bytes(b"yet another photo")  # もう一度違っても、同じコマは1回だけ挙げる
+    analyze(t, analyses)
+    assert t.replaced == [WEAK] and t.unapproved == [HIGH1]
+    assert t.settings(WEAK) == replace(weak, approved=False, approved_edges_px=None)
+
+
 def test_replaced_photo_of_another_size(s, folder, analyses):
     weak, _ = prepared(s)
     t = opened(folder, analyses | {n: replace(analyses[n], size=(1500, 3000)) for n in (WEAK, NOHOLE)})

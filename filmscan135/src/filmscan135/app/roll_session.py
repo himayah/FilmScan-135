@@ -196,16 +196,23 @@ class RollSession:
 
     def reanalyze(self) -> None:
         """すべて解析し直す準備。フォルダの写真も調べ直す。設定は残し、履歴は消す"""
-        photos = list_images(self.folder)
+        self.photos = list_images(self.folder)
+        self.replaced, self.unapproved = [], []
+        self.discard_analysis()
+
+    def discard_analysis(self) -> None:
+        """解析の結果を捨て、始める前に戻す。設定は残し、履歴は消す。
+
+        ロール値の計算に失敗したときにも使う。フォルダを読めなくても戻れるように、写真は調べ直さない。設定はもう
+        外してあり、解析し直しても見つからないので、確かめてもらうコマ(replaced、unapproved)は残す
+        """
         self._strips.close()
         self.number = next(_numbers)
-        self.photos = photos
         self.roll = None
         self.analyzing = self._collecting = False
-        self.replaced, self.unapproved = [], []
         self._history.clear()
         self._take_photos()
-        self._strips = StripStore(len(photos))
+        self._strips = StripStore(len(self.photos))
 
     def start_analysis(self) -> list[Path]:
         """解析を始める、または中止した解析を再開する。まだ解析していない写真を返す"""
@@ -239,7 +246,8 @@ class RollSession:
         if before.size != now.size:  # 元画像の座標が使えない
             lost |= {"center_px": None, "edge_offset_mm": {}, "quad_px": None}
         f.settings = replace(f.settings, **lost)
-        self.replaced.append(a.frame_id)
+        if a.frame_id not in self.replaced:
+            self.replaced.append(a.frame_id)
         self._dirty = True
         log.warning("%s 前回と違う写真: %s → %s", a.frame_id, before, now)
 

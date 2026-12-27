@@ -217,6 +217,30 @@ def test_failure_of_the_roll_values(opener, folder, answers, monkeypatch):
     assert s.category(HIGH1) is Category.AUTO and s.category(HIGH2) is Category.EXCLUDED and not w.resume.isVisible()
 
 
+def test_failure_of_the_roll_values_without_the_folder(w, answers, monkeypatch):
+    """同じときにフォルダも読めない(USBメモリを抜いた、など)。止まらずに戻る。知らせは残り、閉じたものは出し直さない"""
+    def no_folder(_):
+        raise FileNotFoundError(2, "指定されたパスが見つかりません。")
+
+    show(w, HIGH1)
+    c, s = w.controller, w.controller.session
+    s.replaced.append(HIGH1)
+    c.close_notices()
+    s.unapproved.append(HIGH2)
+    s.discard_analysis()
+    with monkeypatch.context() as m:
+        m.setattr(roll_session, "compute_roll", lambda items: 1 / 0)
+        m.setattr(roll_session, "list_images", no_folder)
+        c.start_analysis()
+        wait(lambda: answers.told)
+    assert len(answers.told) == 1 and "解析を再開" in answers.told[0]
+    assert not w.progress.isVisible() and w.resume.isVisible() and c.current == HIGH1
+    w.resume.click()
+    settle(w)
+    assert s.category(HIGH1) is Category.AUTO
+    assert "確定を外しました: IMG_4" in w.notice_text.text() and "前回と違う" not in w.notice_text.text()
+
+
 def test_folder_without_photos(opener, tmp_path, answers):
     w = opener()
     (tmp_path / "空").mkdir()
