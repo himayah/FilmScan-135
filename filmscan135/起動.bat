@@ -2,18 +2,21 @@
 chcp 65001 >nul
 rem filmscan135 launcher. This file is UTF-8 with CRLF. Keep comments in ASCII, because
 rem cmd.exe reads the lines before chcp in the default code page.
-rem First run: creates .venv and installs the libraries. Later runs: starts at once.
+rem First run, and after requirements.lock has changed: installs the libraries into .venv.
+rem Other runs: starts at once.
 rem The console window closes as soon as the app has started.
 
 setlocal
 cd /d "%~dp0"
 set "PY=.venv\Scripts\python.exe"
 
-rem This file is created at the last step of the setup, so it tells that the setup is complete.
-if exist ".venv\Scripts\filmscan135.exe" goto :launch
+rem The setup copies requirements.lock into .venv as its last step. The same contents there tell
+rem that the setup is complete and the libraries are the versions this app needs.
+fc /b requirements.lock .venv\requirements.lock >nul 2>nul
+if not errorlevel 1 goto :launch
 
 echo ============================================================
-echo  初回の準備をしています。数分かかることがあります。
+echo  準備をしています(初回と、アプリの更新の後だけ)。数分かかることがあります。
 echo  必要なライブラリを、インターネットから入れています。
 echo ============================================================
 echo.
@@ -33,8 +36,13 @@ if not exist "%PY%" goto :failed
 if errorlevel 1 goto :failed
 "%PY%" -m pip install --disable-pip-version-check -e .
 if errorlevel 1 goto :failed
+copy /y requirements.lock .venv\requirements.lock >nul
+if errorlevel 1 goto :failed
 
 :launch
+rem pip has recorded the absolute path of src, which is wrong after this folder is moved or renamed.
+rem pythonw would then end without any message.
+set "PYTHONPATH=%~dp0src"
 start "" ".venv\Scripts\pythonw.exe" -m filmscan135 %*
 exit
 

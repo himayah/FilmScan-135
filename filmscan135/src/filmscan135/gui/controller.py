@@ -500,7 +500,7 @@ class Controller(QObject):
             size=a and a.size, quad=settings.quad_px, can_set_quad=s.ready and show is Show.PHOTO,
             flip=self._flip(name), perforation=perforation, can_rotate=frame is not None,
             can_approve=s.ready and s.can_approve(name),
-            can_reset=frame is not None and (moved or show is Show.PHOTO and settings.quad_px is not None),
+            can_reset=frame is not None and (moved or settings.approved or show is Show.PHOTO and settings.quad_px is not None),
             excluded=settings.exclude, tone=settings.tone, auto_gamma=tone and tone.gamma,
             info=_info(a, box, perforation),
         )

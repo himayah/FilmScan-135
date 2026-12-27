@@ -197,6 +197,7 @@ class RollSession:
         self.photos = photos
         self.roll = None
         self.analyzing = self._collecting = False
+        self.replaced, self.unapproved = [], []
         self._history.clear()
         self._take_photos()
         self._strips = StripStore(len(photos))
@@ -205,7 +206,6 @@ class RollSession:
         """解析を始める、または中止した解析を再開する。まだ解析していない写真を返す"""
         self.analyzing = self._collecting = True
         self._turn += 1
-        self.replaced, self.unapproved = [], []
         return [f.path for f in self._frames.values() if f.analysis is None]
 
     def add_analysis(self, session: int, a: FrameAnalysis) -> bool:
@@ -387,7 +387,8 @@ class RollSession:
             return Category.EXCLUDED
         if _is_approved(f):
             return Category.APPROVED
-        if s.approved or f.auto.confidence in (Confidence.FAILED, Confidence.REVIEW):  # 前者は、確定を確かめられない
+        # 確定を確かめられないコマと、動かした先の判定に失敗して枠がないコマも、要確認にする
+        if s.approved or f.decision.box is None or f.auto.confidence in (Confidence.FAILED, Confidence.REVIEW):
             return Category.REVIEW
         if s.center_px is not None or s.edge_offset_mm:
             return Category.MANUAL

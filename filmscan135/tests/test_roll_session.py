@@ -274,11 +274,12 @@ def test_failed_position_is_tried_again(s, monkeypatch):
         s.step(HIGH1, 1)
         compute(s)
         assert not s.pending_jobs() and s.box(HIGH1) is None and not s.can_approve(HIGH1)
+        assert s.category(HIGH1) is Category.REVIEW and s.next_review(BAD) == HIGH1  # 枠がないので、手動調整ではない
         other = s.jobs(HIGH1)[1]
         assert s.finish_decision(other, other.run()) and s.box(HIGH1) is None
     s.set_tone([HIGH1], ToneSettings(1.5))
     compute(s)
-    assert s.box(HIGH1) is not None and s.can_approve(HIGH1)
+    assert s.box(HIGH1) is not None and s.can_approve(HIGH1) and s.category(HIGH1) is Category.MANUAL
 
 
 def test_strips_in_files(folder, analyses, monkeypatch, local_data):
@@ -761,6 +762,20 @@ def test_replaced_photo_of_the_same_size(s, folder, analyses):
     assert t.settings(WEAK) == replace(weak, approved=False, approved_edges_px=None)
     assert t.settings(NOHOLE) == replace(nohole, approved=False)
     assert t.needs_save and reopened(t, folder, analyses).replaced == []  # 知らせるのは1回
+
+
+def test_resuming_keeps_what_to_check(s, folder, analyses):
+    """中止して再開しても、確かめてもらうコマを忘れない。すべて解析し直すときは、数え直す"""
+    prepared(s)
+    for n in (WEAK, NOHOLE):
+        (folder / n).write_bytes(b"another photo")
+    t = analyze(RollSession(folder), analyses, [HIGH1, HIGH2, WEAK])
+    assert t.replaced == [WEAK]
+    t.unapproved.append(HIGH1)
+    analyze(t, analyses)
+    assert t.replaced == [WEAK, NOHOLE] and t.unapproved == [HIGH1]
+    t.reanalyze()
+    assert t.replaced == [] and t.unapproved == []
 
 
 def test_replaced_photo_of_another_size(s, folder, analyses):

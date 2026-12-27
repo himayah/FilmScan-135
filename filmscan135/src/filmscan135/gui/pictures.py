@@ -114,7 +114,7 @@ class Pictures(QObject):
         self._current = name
         self._broken.discard(name)  # 開き直したら、もう一度試す
         if name in self._previews and self._previews[name].img is None:
-            del self._previews[name]
+            self._drop_preview(name)
         for cache in (self._strips, self._photos, self._previews):
             if name in cache:
                 cache.move_to_end(name)
@@ -184,7 +184,7 @@ class Pictures(QObject):
             i = names.index(now)
             for n in dict.fromkeys(x for x in (*names[i + 1:i + 2], s.next_review(now), *names[max(i - 1, 0):i]) if x):
                 if n != now and n not in self._back_busy | self._front_busy | self._broken and s.box(n) is not None \
-                        and not (n in self._strips and self._preview_current(n)):
+                        and not self._prepared(n):
                     return self._preview_task(n)
         for n in s.names:
             if n not in self._back_busy and not self._thumb_current(n) and (task := self._thumb_task(n)):
@@ -277,10 +277,15 @@ class Pictures(QObject):
         self._previews[name] = p
         self._previews.move_to_end(name)
         while len(self._previews) > STRIPS:
-            self._previews.popitem(last=False)
+            self._drop_preview(next(iter(self._previews)))
         if p.img is not None:
             self._keep_thumb(name, _Picture(p.stamp, _shrink(p.img, THUMB)))
         self.preview_changed.emit(name)
+
+    def _drop_preview(self, name: str) -> None:
+        """画面用に変えた画像も捨てる。残すと、開いたコマの分がすべてたまる"""
+        del self._previews[name]
+        self._pixmaps.pop(("preview", name), None)
 
     def _keep_thumb(self, name: str, p: _Picture) -> None:
         if self._session.is_current(p.stamp):
@@ -338,6 +343,10 @@ class Pictures(QObject):
     def _preview_current(self, name: str) -> bool:
         p = self._previews.get(name)
         return p is not None and p.size == self._size and self._session.is_current(p.stamp)
+
+    def _prepared(self, name: str) -> bool:
+        """先読みが済んだ。作れなかったコマも含む(含めないと、読めない写真を際限なく読み直す)。開けば、もう一度試す"""
+        return self._preview_current(name) and (name in self._strips or self._previews[name].img is None)
 
     def _thumb_current(self, name: str) -> bool:
         p = self._thumbs.get(name)

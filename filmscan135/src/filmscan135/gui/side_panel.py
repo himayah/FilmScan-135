@@ -21,6 +21,7 @@ class SidePanel(QScrollArea):
     def __init__(self, controller: Controller):
         super().__init__()
         self._controller = controller
+        self._name: str | None = None  # 表示しているコマ
         self._gesture: object = object()
         inner = QWidget(objectName="side")
         inner.setMinimumWidth(262)
@@ -58,7 +59,7 @@ class SidePanel(QScrollArea):
         self.exclude = QCheckBox("書き出さない")
         self.exclude.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.exclude.clicked.connect(lambda on: controller.set_exclude([controller.current], on))
-        self.reset = button("枠を自動検出に戻す", controller.reset)
+        self.reset = button("枠を自動検出に戻す", controller.reset, tip="手で動かした分を取り消します。確定も外れます。")
         v.addWidget(self.exclude)
         v.addWidget(self.reset)
         v.addSpacing(12)
@@ -80,6 +81,9 @@ class SidePanel(QScrollArea):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
     def show_frame(self, v: FrameView) -> None:
+        if v.name != self._name:
+            self._name = v.name
+            self._new_gesture()
         for b in (*self.turn, self.rest):
             b.setEnabled(v.can_rotate)
         self.reset.setEnabled(v.can_reset)
@@ -104,10 +108,10 @@ class SidePanel(QScrollArea):
         slider.blockSignals(False)
 
     def _tone_changer(self, key: str) -> Callable[[int], None]:
-        return lambda value: self._controller.set_tone(self._gesture, **{key: value / 100})
+        return lambda value: self._controller.set_tone((self._gesture, key), **{key: value / 100})
 
     def _new_gesture(self) -> None:
-        """1回のドラッグと、続けて押したキーを、それぞれ「元に戻す」の1手にする"""
+        """1回のドラッグと、同じコマの同じスライダーで続けて押したキーを、それぞれ「元に戻す」の1手にする"""
         self._gesture = object()
 
     def _released(self) -> None:

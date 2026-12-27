@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import cv2
@@ -164,6 +165,31 @@ def test_stop_and_resume(opener, workers, folder):
     assert c.session.not_analyzed == [] and not w.resume.isVisible() and c.session.box(HIGH4) is not None
 
 
+def test_resuming_keeps_the_notices(opener, workers, folder):
+    """解析を再開しても、まだ閉じていない知らせは消えない。そのコマは解析し直さないので、二度と出なくなるため"""
+    w = opener(folder)
+    w.controller.rotate([HIGH1], 1)
+    w.controller.save()
+    w.controller.shutdown()
+    with open(folder / HIGH1, "ab") as f:  # 画像は同じで、ファイルの大きさだけを変える
+        f.write(b"\0" * 100)
+    gate = threading.Event()
+    workers.before_analysis = lambda name: name == HIGH3 and gate.wait(20)
+    w = opener()
+    w.open_folder(folder)
+    wait(lambda: w.controller.progress == (6, 8))
+    w.stop.click()
+    gate.set()
+    settle(w)
+    assert "前回と違う写真です" in w.notice_text.text() and "IMG_1" in w.notice_text.text()
+    w.resume.click()
+    settle(w)
+    assert w.notice.isVisible() and "IMG_1" in w.notice_text.text()
+    w.reanalyze_action.trigger()
+    settle(w)
+    assert not w.notice.isVisible()
+
+
 def test_reanalyze_keeps_settings(w):
     s = show(w, HIGH1)
     w.controller.rotate([HIGH1], 1)
@@ -236,6 +262,41 @@ def test_estimated_and_manual_can_be_approved(w):
     assert s.category(HIGH1) is Category.MANUAL and w.frame.approve.isEnabled() and w.frame.side.reset.isEnabled()
     w.frame.side.reset.click()
     assert s.category(HIGH1) is Category.AUTO and not w.frame.side.reset.isEnabled()
+
+
+def test_approval_can_be_withdrawn_after_reopening(opener, folder):
+    """枠を動かさずに確定したコマも、開き直した後で取り消せる"""
+    w = opener(folder)
+    show(w, WEAK1)
+    assert not w.frame.side.reset.isEnabled()
+    w.frame.approve.click()
+    settle(w)
+    w.controller.save()
+    w.controller.shutdown()
+    w = opener(folder)
+    s = show(w, WEAK1)
+    assert s.category(WEAK1) is Category.APPROVED and not s.can_undo
+    w.frame.side.reset.click()
+    assert s.category(WEAK1) is Category.REVIEW and w.frame.approve.isEnabled() and not w.frame.side.reset.isEnabled()
+    w.undo_action.trigger()
+    assert s.category(WEAK1) is Category.APPROVED
+
+
+def test_failed_decision_is_shown_as_review(w, monkeypatch):
+    s = show(w, HIGH1)
+
+    def fail(a, roll, settings):
+        raise MemoryError("一時的な失敗")
+
+    with monkeypatch.context() as m:
+        m.setattr(roll_session, "decide", fail)
+        w.controller.move(s.position(HIGH1) + 0.8)
+        settle(w)
+        assert strings.NO_BOX in w.frame.badge.text() and "処理できませんでした" in w.frame.text.text()
+        assert "要確認 4" in w.count.text() and not w.frame.approve.isEnabled()
+        show(w, HIGH4)
+    show(w, HIGH1)  # 開き直すと、もう一度計算する
+    assert s.category(HIGH1) is Category.MANUAL and "要確認 3" in w.count.text()
 
 
 # ---------------------------------------------------------------- 帯の上の操作
@@ -445,6 +506,33 @@ def test_keys_on_slider_do_not_move_frame(w):
     assert not s.settings(HIGH1).approved
 
 
+def test_keys_on_slider_are_one_step_per_frame_and_slider(w):
+    """続けて押したキーは1手。ただし、別のコマや別のスライダーの操作とはまとめない"""
+    sliders = w.frame.side.sliders
+
+    def press(name, tone, times=1):
+        s = show(w, name)
+        sliders[tone].setFocus()
+        for _ in range(times):
+            key(sliders[tone], RIGHT)
+        return s
+
+    def values():
+        return [(t.black, t.white) for t in (s.settings(n).tone for n in (HIGH1, HIGH4))]
+
+    s = press(HIGH1, "black", 3)
+    press(HIGH4, "black")
+    press(HIGH4, "white", 2)
+    show(w, HIGH1)
+    press(HIGH4, "white")  # ほかのコマを見てから戻ったら、別の手
+    seen = [values()]
+    while s.can_undo:
+        w.undo_action.trigger()
+        settle(w)
+        seen.append(values())
+    assert seen == [[(0.03, 0), (0.01, 0.03)], [(0.03, 0), (0.01, 0.02)], [(0.03, 0), (0.01, 0)], [(0.03, 0), (0, 0)], [(0, 0), (0, 0)]]
+
+
 def test_undo_moves_to_the_frame(w):
     s = show(w, HIGH1)
     w.frame.side.exclude.click()
@@ -500,6 +588,40 @@ def test_unreadable_photo(opener, workers, folder):
     show(w, HIGH2)
     assert "ファイルが壊れていないか" in w.frame.text.text() and not w.frame.approve.isEnabled()
     assert w.controller.pictures.thumb(HIGH2) is None and w.controller.pictures.preview(HIGH2) is None
+
+
+@pytest.mark.parametrize("missing", [WEAK1, WEAK2], ids=["次のコマ", "次の要確認"])
+def test_missing_photo_is_not_read_again_and_again(w, folder, monkeypatch, missing):
+    """先読みに失敗したコマは、状態が変わるか開き直すまで読まない。裏のスレッドが1本でも、サムネイルが後に続く"""
+    p, tried, real = w.controller.pictures, [], pictures.make_display_strip
+    wait(lambda: all(p._thumb_current(n) for n in NAMES))
+    if missing == WEAK2:
+        w.controller.set_exclude([WEAK1, NOHOLE], True)
+    hidden = (folder / missing).rename(folder / "よけておく.bin")
+    monkeypatch.setattr(pictures, "make_display_strip", lambda path, a: (tried.append(path.name), real(path, a))[1])
+    show(w, HIGH1)
+    wait(lambda: not p._back_busy and not p._front_busy)
+    pause(200)
+    assert tried.count(missing) == 1
+    w.controller.set_tone(None, gamma=2.0)
+    w.frame.side.tone_all.click()
+    wait(lambda: all(p._thumb_current(n) for n in NAMES))
+    pause(200)
+    assert tried.count(missing) <= 3 and p.thumb(HIGH4) is not None  # 仕上がりとサムネイルで1回ずつ
+    hidden.rename(folder / missing)
+    show(w, missing)
+    assert p.strip(missing) is not None and not p.is_broken(missing)
+
+
+def test_pictures_of_closed_frames_are_dropped(w, monkeypatch):
+    """画面用に変えた仕上がりも、上限を超えたら捨てる"""
+    monkeypatch.setattr(pictures, "STRIPS", 4)
+    p = w.controller.pictures
+    for n in NAMES:
+        show(w, n)
+    wait(lambda: not p._back_busy)
+    kept = {n for kind, n in p._pixmaps if kind == "preview"}
+    assert len(p._previews) == 4 and HIGH4 in kept and kept <= set(p._previews)
 
 
 # ---------------------------------------------------------------- 古い結果
@@ -821,3 +943,55 @@ def test_missing_library_is_reported(local_data):
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, env=os.environ | {"PYTHONIOENCODING": "utf-8"}, timeout=60)
     assert done.returncode == 1 and "必要なライブラリを読み込めませんでした" in done.stdout.decode("utf-8")
     assert "ライブラリを読み込めない" in (local_data / "logs" / "filmscan135.log").read_text("utf-8")
+
+
+# ---------------------------------------------------------------- 起動.bat
+
+
+@pytest.fixture(scope="module")
+def launcher(tmp_path_factory):
+    """起動.bat と、最小の .venv、動いたことを記録するだけの filmscan135。できた後で、フォルダの名前を変えてある"""
+    root = tmp_path_factory.mktemp("launcher") / "before"  # .pth は環境の文字コードで読まれるので、英字だけにする
+    (root / "src" / "filmscan135").mkdir(parents=True)
+    (root / "src" / "filmscan135" / "__main__.py").write_text(
+        "import pathlib, sys\n"
+        "pathlib.Path('started.part').write_text(repr((__file__, sys.argv[1:])), 'utf-8')\n"
+        "pathlib.Path('started.part').rename('started.txt')\n", "utf-8")
+    here = Path(__file__).parents[1]
+    for name in ("起動.bat", "requirements.lock"):
+        shutil.copy(here / name, root / name)
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(root / ".venv")], check=True, timeout=120)
+    (root / ".venv" / "Lib" / "site-packages" / "__editable__.filmscan135.pth").write_text(str(root / "src"), "utf-8")
+    shutil.copy(root / "requirements.lock", root / ".venv" / "requirements.lock")
+    return root.rename(root.with_name("今の 場所"))
+
+
+def launch(root, *args):
+    (root / "started.txt").unlink(missing_ok=True)
+    env = {k: v for k, v in os.environ.items() if k.upper() not in ("PATH", "PYTHONPATH")}
+    env["PATH"] = str(Path(os.environ["SYSTEMROOT"]) / "System32")  # Python が見つからないので、準備に進んだら止まる
+    done = subprocess.run([str(root / "起動.bat"), *args], capture_output=True, stdin=subprocess.DEVNULL, env=env,
+                          creationflags=subprocess.CREATE_NO_WINDOW, timeout=60)
+    return done.returncode, done.stdout.decode("utf-8", "replace")
+
+
+def test_launcher_works_after_the_folder_is_moved(launcher):
+    """準備のときに記録された src の場所は、フォルダを移すと無くなる"""
+    code, out = launch(launcher, "a b")
+    assert code == 0 and "準備" not in out
+    started, end = launcher / "started.txt", time.monotonic() + 20
+    while not started.exists() and time.monotonic() < end:  # gui_kit.wait は、QApplication がないと戻らない
+        time.sleep(0.05)
+    assert started.read_text("utf-8") == repr((str(launcher / "src" / "filmscan135" / "__main__.py"), ["a b"]))
+
+
+@pytest.mark.parametrize("ready", [None, "PySide6==6.0.0\n"], ids=["準備が途中", "更新の前の版"])
+def test_launcher_prepares_when_libraries_differ(launcher, ready):
+    lock = launcher / ".venv" / "requirements.lock"
+    lock.unlink(missing_ok=True) if ready is None else lock.write_text(ready, "utf-8")
+    try:
+        code, out = launch(launcher)
+    finally:
+        shutil.copy(launcher / "requirements.lock", lock)
+    assert code == 1 and "準備をしています" in out and "Python 3.11 以降が見つかりませんでした" in out
+    assert not (launcher / "started.txt").exists()
