@@ -125,17 +125,20 @@ class Controller(QObject):
 
     def reanalyze(self) -> None:
         """設定を残し、すべて解析し直す"""
-        if self.session is None or self.exporting:
-            return
+        if self.session is not None and not self.exporting and self._discard():
+            self._enter()
+
+    def _discard(self) -> bool:
+        """解析の結果を捨てる。設定は残す"""
         try:
             self.session.reanalyze()
         except OSError as ex:
             log.error("解析し直せない: %s", ex)
             self.error.emit(f"フォルダを開けませんでした。\n{self.session.folder}\n\n{ex.strerror or ex}")
-            return
+            return False
         if self.current not in self.session.names:
             self.current = None
-        self._enter()
+        return True
 
     def _leave(self) -> None:
         self._batch.cancel()
@@ -143,7 +146,7 @@ class Controller(QObject):
         if self.session is not None:
             self.session.close()
 
-    def _enter(self) -> None:
+    def _enter(self, start: bool = True) -> None:
         self.filter = None
         self._asked.clear()
         self._closed_notices.clear()
@@ -151,7 +154,7 @@ class Controller(QObject):
         if self.current is not None:
             self.pictures.open(self.current)
         self.session_changed.emit()
-        if self.session.photos:
+        if self.session.photos and start:
             self.start_analysis()
         else:
             self._batch.cancel()
@@ -192,7 +195,9 @@ class Controller(QObject):
         if self.session is not s:
             return
         if error is not None:
-            self.error.emit(_reason(error))
+            if job.session == s.number and self._discard():  # 「解析しています」のまま止まらないように、始める前に戻す
+                self._enter(start=False)
+                self.error.emit(f"{_reason(error)}。\n「解析を再開」を押すと、もう一度解析します。")
             return
         if not s.finish_analysis(job, result):
             return

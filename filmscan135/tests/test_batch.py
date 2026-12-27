@@ -1,5 +1,6 @@
 """並列数、書き出すコマの選び方、子プロセス、CLI(設計書6章、8.2、11.1)"""
 
+import logging
 import shutil
 import signal
 import subprocess
@@ -17,7 +18,7 @@ from PIL import Image
 from synth import Scene
 
 from filmscan135 import cli
-from filmscan135.app import batch, strips
+from filmscan135.app import batch, roll_session, strips
 from filmscan135.app.batch import (
     ExportStatus,
     Frame,
@@ -176,12 +177,23 @@ def test_pictures_for_the_contact_sheet(workers, roll_folder, tmp_path):
     assert np.abs(plain[:, ::-1] - wide).mean() < 2 < np.abs(plain - wide).mean()  # 裏返し
 
 
-def test_unexpected_error_does_not_stop_the_others(workers, roll_folder, tmp_path):
+def test_reasons_reach_the_log_of_the_parent(workers, roll_folder, caplog):
+    """子プロセスで起きた解析の失敗の理由が、親のログに1回だけ残る"""
+    with caplog.at_level(logging.INFO):
+        list(workers.analyze(list_images(roll_folder)))
+    assert f"解析を始める 5枚 {roll_folder}" in caplog.text
+    failed = [r for r in caplog.records if "解析に失敗" in r.getMessage()]
+    assert len(failed) == 1 and failed[0].name == "filmscan135.imaging.pipeline"
+    assert "IMG_11.png 解析に失敗: 送り穴の候補が足りない" in failed[0].getMessage()
+
+
+def test_unexpected_error_does_not_stop_the_others(workers, roll_folder, tmp_path, caplog):
     jobs, r = _jobs(workers, roll_folder, tmp_path / "out")
     jobs[1] = replace(jobs[1], tone=None)  # 子プロセスの中で AttributeError になる
     got = {x.frame_id: x for x in workers.export(jobs, r)}
     assert [got[f"IMG_{i}.png"].status for i in (1, 2, 3)] == [ExportStatus.SAVED, ExportStatus.FAILED, ExportStatus.SAVED]
     assert got["IMG_2.png"].error == "処理できませんでした" and "AttributeError" in got["IMG_2.png"].detail
+    assert caplog.text.count("IMG_2.png 書き出しに失敗") == 1 and "Traceback" in caplog.text  # 起きた場所も残る
 
 
 def test_cancel(workers, roll_folder, tmp_path):
@@ -307,6 +319,30 @@ def test_cli_exit_code(roll_folder, tmp_path, capsys):
     assert cli.main(args) == 0
     assert "画面で決めた設定" in capsys.readouterr().out
     assert (folder / "filmscan135.json").read_text("utf8") == "{"
+
+
+def test_cli_log(roll_folder, tmp_path, local_data, capfd):
+    """画面と同じログに、コマごとの判定と、失敗の理由を残す。終わったらファイルを放す"""
+    before = list(logging.getLogger().handlers)
+    assert cli.main([str(roll_folder), "--out", str(tmp_path / "out"), "--jobs", "2"]) == 1
+    text = (local_data / "logs" / "filmscan135.log").read_text("utf-8")
+    assert "IMG_1.png 孔" in text and "IMG_11.png 解析に失敗: 送り穴の候補が足りない" in text and "書き出しを始める 3コマ" in text
+    assert logging.getLogger().handlers == before and capfd.readouterr().err == ""
+
+
+def test_cli_continues_after_a_failed_decision(roll_folder, tmp_path, capsys, monkeypatch):
+    real = roll_session.decide
+
+    def decide(a, *rest):
+        if a.frame_id == "IMG_2.png":
+            raise MemoryError
+        return real(a, *rest)
+
+    monkeypatch.setattr(roll_session, "decide", decide)
+    assert cli.main([str(roll_folder), "--out", str(tmp_path / "out"), "--jobs", "2"]) == 1
+    text = capsys.readouterr().out
+    assert "IMG_2.png  失敗  処理できませんでした" in text and "書き出し 2枚" in text
+    assert "枠を決められず、書き出せなかった写真 2枚  IMG_2.png, IMG_11.png" in text
 
 
 def test_cli_contact_sheet(roll_folder, tmp_path, capsys):

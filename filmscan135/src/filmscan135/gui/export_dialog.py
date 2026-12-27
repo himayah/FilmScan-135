@@ -197,19 +197,20 @@ class ExportDialog(QDialog):
 
     def _show_results(self) -> None:
         saved, skipped, failed, cancelled = map(self._with, ExportStatus)
-        self.result_title.setText(f"{len(saved)}コマを書き出しました" if saved or not cancelled else "書き出しを中止しました")
+        self.result_title.setText(f"{len(saved)}コマを書き出しました" if saved else
+                                  "書き出しを中止しました" if cancelled else "書き出したコマはありません")
         folder = self._saved_in()
         lines = [f"保存先: {_shorten(folder)}"] if folder else []  # 空白のない長い場所は折り返せず、端が切れる
         if self._sheet and self._sheet.error:
             lines.append(f"コンタクトシートを作れませんでした: {self._sheet.error}")
         elif self._sheet and self._sheet.path:
             lines.append(f"コンタクトシート: {self._sheet.path.name}")
+        elif self._sheet:
+            lines.append("コンタクトシートは作っていません")
         if skipped:
             lines.append(f"同じ名前のファイルがあるので、書き出さなかったコマ: {len(skipped)}コマ")
         if cancelled:
             lines.append(f"中止したので、書き出していないコマ: {len(cancelled)}コマ")
-            if self._sheet and not self._sheet.path:
-                lines.append("コンタクトシートは作っていません")
         if failed:
             lines.append(f"書き出せなかったコマ: {len(failed)}コマ")
             by_reason: dict[str, list[str]] = {}
@@ -231,8 +232,9 @@ class ExportDialog(QDialog):
         self._run([j for j in self._jobs if j.analysis.frame_id in names])
 
     def _saved_in(self) -> Path | None:
-        paths = [r.path for r in self._results.values()] + [self._sheet.path if self._sheet else None]
-        return next((p.parent for p in paths if p), None)
+        """書き出し先。まだできていなければ None"""
+        folder = self._jobs[0].dst.parent
+        return folder if folder.is_dir() else None
 
     def _open_folder(self) -> None:
         folder = self._saved_in()

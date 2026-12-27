@@ -15,7 +15,9 @@ from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wai
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field, replace
 from enum import Enum
+from logging.handlers import QueueHandler
 from pathlib import Path
+from queue import SimpleQueue
 from threading import Event, Thread
 
 import cv2
@@ -59,6 +61,7 @@ def free_memory_gb() -> float:
 # ---------------------------------------------------------------- 子プロセスの中で動くもの
 
 _stop = None  # 中止の合図。親プロセスと共有する
+_records: SimpleQueue[logging.LogRecord] = SimpleQueue()  # 子プロセスの記録。結果と一緒に親へ渡す
 
 
 def _start(flag) -> None:
@@ -66,6 +69,7 @@ def _start(flag) -> None:
     _stop = flag
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl+C は親だけが受け、処理中のファイルを片付けてから終わる
     cv2.setNumThreads(1)
+    logging.getLogger().addHandler(QueueHandler(_records))
     Thread(target=_follow_parent, daemon=True).start()
 
 
@@ -73,6 +77,12 @@ def _follow_parent() -> None:
     """アプリが強制終了されたら、子プロセスも終わる。残ると、結果を渡せないままメモリを使い続ける"""
     multiprocessing.parent_process().join()
     os._exit(1)
+
+
+def _with_records(func: Callable, job: object) -> tuple[object, list[logging.LogRecord]]:
+    """(func(job), その間の記録)。子プロセスにはログのファイルがなく、渡さなければ記録が消える"""
+    result = func(job)
+    return result, [_records.get() for _ in range(_records.qsize())]
 
 
 def _analyze(path: Path) -> FrameAnalysis | None:
@@ -99,8 +109,10 @@ def _export(task: tuple[ExportJob, RollSettings]) -> ExportResult | None:
         return ExportResult(a.frame_id, ExportStatus.SAVED if path else ExportStatus.SKIPPED, path,
                             small=thumbnail(img) if r.contact_sheet else None)
     except FilmScanError as ex:
+        log.error("%s 書き出しに失敗: %s", job.analysis.frame_id, ex)
         return ExportResult(job.analysis.frame_id, ExportStatus.FAILED, error=ex.user_message, detail=str(ex))
     except Exception as ex:  # 1枚の失敗で、ほかのコマの書き出しを止めない
+        log.exception("%s 書き出しに失敗", job.analysis.frame_id)
         return ExportResult(job.analysis.frame_id, ExportStatus.FAILED, error=FilmScanError.user_message,
                             detail=f"{type(ex).__name__}: {ex}")
 
@@ -121,7 +133,7 @@ class ExportResult:
     status: ExportStatus
     path: Path | None = None
     error: str | None = None  # 画面に出す文言
-    detail: str | None = None  # ログに残す理由
+    detail: str | None = None  # 詳しい理由。CLIが表示する
     small: np.ndarray | None = None  # コンタクトシートに載せる画像。作るときだけ入る
 
 
@@ -253,7 +265,7 @@ class ContactSheet:
             img = draw(self._title, [(text, self._small[n]) for n, text in self._names.items() if n in self._small])
             self.path = save_sheet(img, dst, on_conflict, self._r.jpeg_quality)
         except Exception as ex:  # コマの書き出しは済んでいるので、その結果を失わないようにする
-            log.error("コンタクトシートを作れない: %s: %s", type(ex).__name__, ex)
+            log.error("コンタクトシートを作れない: %s: %s", type(ex).__name__, ex, exc_info=not isinstance(ex, FilmScanError))
             self.error = ex.user_message if isinstance(ex, FilmScanError) else FilmScanError.user_message
 
 
@@ -283,17 +295,16 @@ class Workers:
 
     def analyze(self, paths: Sequence[Path], cancel: Event | None = None) -> Iterator[FrameAnalysis]:
         """第1パス。順番は終わった順。中止したら、残りは返さない"""
+        log.info("解析を始める %d枚 %s", len(paths), paths[0].parent if paths else "")
         for _, a in self._run(_analyze, paths, cancel):
             if a is not None:
                 yield a
 
     def export(self, jobs: Sequence[ExportJob], r: RollSettings, cancel: Event | None = None) -> Iterator[ExportResult]:
         """書き出し。中止したら、残りは CANCELLED で返す。処理中だったファイルは残さない"""
+        log.info("書き出しを始める %dコマ %s", len(jobs), jobs[0].dst.parent if jobs else "")
         for i, result in self._run(_export, [(job, r) for job in jobs], cancel):
-            result = result or ExportResult(jobs[i].analysis.frame_id, ExportStatus.CANCELLED)
-            if result.status is ExportStatus.FAILED:
-                log.error("%s 書き出しに失敗: %s", result.frame_id, result.detail)
-            yield result
+            yield result or ExportResult(jobs[i].analysis.frame_id, ExportStatus.CANCELLED)
 
     def _run(self, func: Callable, jobs: Sequence, cancel: Event | None) -> Iterator[tuple[int, object]]:
         """(何番目か, 結果)。中止で行わなかったものの結果は None"""
@@ -307,13 +318,17 @@ class Workers:
             for i, job in enumerate(jobs):
                 if cancel is not None and cancel.is_set():
                     self._flag.set()
-                waiting[self._pool.submit(func, job)] = i
+                waiting[self._pool.submit(_with_records, func, job)] = i
             while waiting:
                 if cancel is not None and cancel.is_set():
                     stop()
                 done, _ = wait(waiting, _POLL, FIRST_COMPLETED)
                 for f in done:
-                    yield waiting.pop(f), None if f.cancelled() else f.result()
+                    i = waiting.pop(f)
+                    result, records = (None, ()) if f.cancelled() else f.result()
+                    for r in records:
+                        logging.getLogger(r.name).handle(r)
+                    yield i, result
         except BrokenProcessPool as ex:
             raise WorkerError(str(ex)) from ex
         finally:  # 途中で呼び出し側がやめたときも、処理中のものが終わってから次を始める

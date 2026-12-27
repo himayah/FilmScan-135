@@ -169,6 +169,11 @@ class RollSession:
         self.settings_kept = loaded.kept  # 読めなかったので残した設定のファイル
         self._dirty = loaded.move
         self.roll_settings = loaded.roll
+        try:
+            output_folder(self.folder, loaded.roll)
+        except ValueError:  # 設定ごと写したフォルダを開いた、など。残すと、書き出しの画面で保存先を直すこともできない
+            log.warning("書き出し先が写真のフォルダなので、既定の場所に戻す: %s", self.folder)
+            self.roll_settings = replace(loaded.roll, output_dir=None)
         self._absent = dict(loaded.items)  # フォルダにない写真の設定。消さずに残す
         self._frames: dict[str, _State] = {}
         self._take_photos()

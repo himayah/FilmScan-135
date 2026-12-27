@@ -22,12 +22,12 @@ def main() -> int:
 
         start_log()
         from .gui.app import run
+
+        return run(sys.argv)
     except ImportError as ex:
         logging.getLogger(__name__).exception("ライブラリを読み込めない")
         _tell(f"必要なライブラリを読み込めませんでした。\n「起動.bat」から起動し直してください。\n\n{ex}")
         return 1
-    try:
-        return run(sys.argv)
     except Exception as ex:
         logging.getLogger(__name__).exception("起動に失敗")
         _tell(f"{type(ex).__name__}: {ex}")

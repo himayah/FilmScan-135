@@ -205,6 +205,16 @@ def test_undo_during_the_analysis(s):
     assert not s.can_redo and s.redo() == [] and s.turns(HIGH1) == 0
 
 
+def test_output_folder_that_cannot_be_used(folder, analyses):
+    """設定ごと書き出し先へ写したフォルダを開いた、など。既定の場所に戻し、書き出せるようにする"""
+    (folder / "filmscan135.json").write_text(json.dumps({
+        "schema_version": 2, "app": "filmscan135", "saved_at": "2026-12-27T10:00:00.000+09:00",
+        "roll_settings": {"mirror": True, "output_dir": str(folder)}, "frames": {}}), "utf-8")
+    s = opened(folder, analyses)
+    assert s.roll_settings == RollSettings(mirror=True)
+    assert s.export_plan(include_unreviewed=False).jobs[0].dst.parent == folder / "positive"
+
+
 def test_nothing_analyzed(folder, analyses):
     s = analyze(RollSession(folder), analyses, [])
     assert s.ready and set(map(s.category, NAMES)) == {Category.NOT_ANALYZED}

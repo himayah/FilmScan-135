@@ -199,6 +199,24 @@ def test_reanalyze_keeps_settings(w):
     assert s.number != number and s.turns(HIGH1) == 1 and not s.can_undo and w.controller.current == HIGH1
 
 
+def test_failure_of_the_roll_values(opener, folder, answers, monkeypatch):
+    """「解析しています」のまま止まらず、やり直せる。設定は残る"""
+    real, failing = roll_session.compute_roll, [True]
+    monkeypatch.setattr(roll_session, "compute_roll", lambda items: 1 / 0 if failing else real(items))
+    w = opener()
+    w.open_folder(folder)
+    w.controller.set_exclude([HIGH2], True)
+    wait(lambda: answers.told)
+    assert len(answers.told) == 1 and "解析を再開" in answers.told[0]
+    assert not w.progress.isVisible() and not w.stop.isVisible() and w.resume.isVisible() and "未解析 8" in w.count.text()
+    assert not w.export_button.isEnabled()
+    failing.clear()
+    w.resume.click()
+    settle(w)
+    s = w.controller.session
+    assert s.category(HIGH1) is Category.AUTO and s.category(HIGH2) is Category.EXCLUDED and not w.resume.isVisible()
+
+
 def test_folder_without_photos(opener, tmp_path, answers):
     w = opener()
     (tmp_path / "空").mkdir()
@@ -831,6 +849,31 @@ def test_retry_failed_export(w, folder):
     d.close_button.click()
 
 
+def test_nothing_was_written(w, folder):
+    """1コマも書き出さなかったとき。保存先があれば、開いて確かめられる"""
+    w.controller.set_output(contact_sheet=True)
+    out = folder / "positive"
+    out.write_text("同じ名前のファイルがあり、フォルダを作れない")
+    d = dialog(w)
+    d.go.click()
+    wait(lambda: not w.controller.exporting)
+    assert d.result_title.text() == "書き出したコマはありません" and not d.open_folder.isEnabled() and d.retry.isVisible()
+    assert "書き出し先に保存できませんでした: IMG_1、IMG_3、IMG_4、IMG_7、IMG_8" in d.result_text.text()
+    assert "コンタクトシートは作っていません" in d.result_text.text() and "保存先" not in d.result_text.text().splitlines()[0]
+    out.unlink()
+    d.retry.click()
+    wait(lambda: not w.controller.exporting)
+    assert d.result_title.text() == "5コマを書き出しました" and len(list(out.iterdir())) == 6
+    d.close_button.click()
+    w.controller.set_output(contact_sheet=False, on_conflict="skip")
+    d = dialog(w)
+    d.go.click()
+    wait(lambda: not w.controller.exporting)
+    assert d.result_title.text() == "書き出したコマはありません" and d.open_folder.isEnabled() and not d.retry.isVisible()
+    assert "書き出さなかったコマ: 5コマ" in d.result_text.text()
+    d.close_button.click()
+
+
 def test_contact_sheet(w, workers, folder):
     s, d = w.controller.session, dialog(w)
     assert not d.contact_sheet.isChecked() and not s.roll_settings.contact_sheet
@@ -943,6 +986,19 @@ def test_missing_library_is_reported(local_data):
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, env=os.environ | {"PYTHONIOENCODING": "utf-8"}, timeout=60)
     assert done.returncode == 1 and "必要なライブラリを読み込めませんでした" in done.stdout.decode("utf-8")
     assert "ライブラリを読み込めない" in (local_data / "logs" / "filmscan135.log").read_text("utf-8")
+
+
+def test_other_errors_at_the_start_are_reported(local_data):
+    """ライブラリはあっても、読み込みの途中で失敗することがある。何も出さずに終わらない"""
+    code = ("import ctypes, sys\n"
+            "import filmscan135.__main__ as m\n"
+            "def broken(*a, **k): raise OSError('DLLを読めない')\n"
+            "ctypes.WinDLL = broken\n"
+            "m._tell = print\n"
+            "sys.exit(m.main())")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, env=os.environ | {"PYTHONIOENCODING": "utf-8"}, timeout=60)
+    assert done.returncode == 1 and done.stdout.decode("utf-8").strip() == "OSError: DLLを読めない"
+    assert "起動に失敗" in (local_data / "logs" / "filmscan135.log").read_text("utf-8")
 
 
 # ---------------------------------------------------------------- 起動.bat

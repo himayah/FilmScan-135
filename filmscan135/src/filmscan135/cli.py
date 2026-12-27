@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import signal
 import sys
 import time
@@ -17,14 +18,17 @@ from pathlib import Path
 from threading import Event
 
 from .app.batch import ContactSheet, ExportStatus, Frame, Workers, output_folder, plan_export
+from .app.logs import logging_to_file
+from .app.roll_session import SettleJob
 from .app.sidecar import Sidecar
 from .app.strips import StripStore, clean_cache
 from .core.exceptions import FilmScanError
-from .core.models import Confidence, FrameSettings, RollSettings
+from .core.models import Confidence, RollSettings
 from .imaging.loader import list_images
-from .imaging.pipeline import decide
-from .imaging.roll import compute_roll, mixed_film
+from .imaging.roll import mixed_film
 from .imaging.saver import EXTENSIONS, ON_CONFLICT
+
+log = logging.getLogger(__name__)
 
 LABELS = {Confidence.HIGH: "自動", Confidence.ESTIMATED: "一部推定", Confidence.REVIEW: "要確認", Confidence.FAILED: "失敗"}
 
@@ -85,16 +89,21 @@ def main(argv: list[str] | None = None) -> int:
 
     cancel = Event()
     previous = signal.signal(signal.SIGINT, lambda *_: cancel.set())
-    clean_cache()
-    strips = StripStore(len(photos))
-    try:
-        return _run(o, photos, settings, out, cancel, strips)
-    except FilmScanError as ex:
-        print(f"{ex.user_message}({ex})", file=sys.stderr)
-        return 1
-    finally:
-        strips.close()
-        signal.signal(signal.SIGINT, previous)
+    with logging_to_file():
+        clean_cache()
+        strips = StripStore(len(photos))
+        try:
+            return _run(o, photos, settings, out, cancel, strips)
+        except FilmScanError as ex:
+            log.exception("途中で止まった")
+            print(f"{ex.user_message}({ex})", file=sys.stderr)
+            return 1
+        except Exception:
+            log.exception("途中で止まった")
+            raise
+        finally:
+            strips.close()
+            signal.signal(signal.SIGINT, previous)
 
 
 def _run(o: argparse.Namespace, photos: list[Path], settings: RollSettings, out: Path, cancel: Event,
@@ -143,12 +152,9 @@ def _run(o: argparse.Namespace, photos: list[Path], settings: RollSettings, out:
 
 
 def _decide(items, strips: StripStore):
-    roll = compute_roll(items)
-    frames = []
-    for a in items:
-        d = decide(strips.load(a), roll, FrameSettings())
-        frames.append(Frame(a, d, d))
-    return frames, roll
+    """ロール値と、全コマの判定。判定の計算に失敗したコマは「失敗」になり、ほかのコマは続ける"""
+    settled = SettleJob(0, 0, tuple(items), {}, strips).run()
+    return [Frame(a, d, d) for a in items for d in [settled.auto[a.frame_id]]], settled.roll
 
 
 def _report(frames: list[Frame], roll) -> None:
