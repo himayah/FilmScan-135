@@ -419,7 +419,7 @@ def decide(L, u0, u1, c0, roll, near=None, info=None):
             conf = "ESTIMATED"; why = [w for w in why if "切り口" in w] + [f"{'左' if k == 'L' else '右'}辺はフィルムの切り口と重なるので、反対側とロールのコマ長から推定"]
     if any(src[k] == "推定" and np.isfinite(lim[o]) for k, o in ("LR", "RL")): doubt.append("コマの縁がフィルムの切り口に隠れている疑いがある")   # もとにした縁が本物でないかもしれない
     if doubt: conf = "REVIEW"; why += list(dict.fromkeys(doubt))
-    small = margin < MARGIN_MIN; mL, mR = middle(e["L"]), middle(e["R"]); q = []
+    small = margin < MARGIN_MIN; mL, mR = middle(e["L"]), middle(e["R"])
     if not agree and src["L"] == src["R"] == "測定" and min(sL, sR) >= WEAK and abs(mR - mL - roll["W"]) <= WEAK_WIDTH:      # 左右とも測れてコマ長も合うなら、位相を使わずロールのコマ長だけで探し直し、同じ位置になれば食い違いとしない
         z = refine_lr(L, u0, coarse(L, u0, u1, W=roll["W"])); agree = abs(sum(z[k]["pos"] + z[k]["bow"] for k in "LR") - mL - mR) / 2 < AGREE
     if roll["phi"] is not None and not doubt and not any("切り口" in w for w in why) and (small or not agree or conf != "HIGH"):      # 弱い縁と位置の疑いを、コマの間で確かめる
@@ -453,9 +453,9 @@ def decide(L, u0, u1, c0, roll, near=None, info=None):
     if roll["n"] < 3 and "推定" in (src["L"], src["R"]): conf = "REVIEW"; why.append("ロールのコマ長を測れていないので、推定した縁を信じられない")      # コマ長は既定値
     if small: conf = "REVIEW"; why.append(f"次点の位置と得点差が小さい({margin:.2f})")
     if not agree: conf = "REVIEW"; why.append("単独判定とロール位相を使った判定が異なる")
-    for v in ways:                                   # 置いた向きは、位相と上下辺が合う方
-        r = refine_tb(L, u0, mL, mR, v["T"], v["B"], .25); q.append((misfit(v, (mL + mR) / 2, *[tb_mean(r[k]) if r[k]["s"] >= TB_ROLL else None for k in "TB"]), r))
-    way = int(len(q) > 1 and q[1][0] < q[0][0]); roll = ways[way]; e.update(q[way][1])
+    q = [refine_tb(L, u0, mL, mR, v["T"], v["B"], .25) for v in ways]                 # 置いた向きは、位相と上下辺が合う方
+    b = [max((r[k] for r in q), key=lambda c: c["s"]) for k in "TB"]; b = [tb_mean(c) if c["s"] >= TB_ROLL else None for c in b]      # 得点の高い方の測定値を、両方の向きに使う(向きごとの値だと、辺が見つからない向きが「ずれがない」ことになる)
+    z = [misfit(v, (mL + mR) / 2, *b) for v in ways]; way = int(len(z) > 1 and z[1] < z[0]); roll = ways[way]; e.update(q[way])
     if info and "vis" in info:                       # 縁が写真の外にあるはずなら、内側の別の線を拾っている
         lo, hi = info["vis"]; cut = False
         for s, a, b, ok, gap in ((e["L"]["s"], mL, mR - roll["W"], src["R"] == "測定", lambda u: u - lo), (e["R"]["s"], mR, mL + roll["W"], src["L"] == "測定", lambda u: hi - u)):

@@ -400,6 +400,26 @@ def test_equal_misfit_means_the_majority(phi):
     assert (d.box.top.pos, d.box.bottom.pos) == (1.50, 26.30)
 
 
+@pytest.mark.parametrize("turned", [False, True])
+def test_side_without_edges_is_not_a_better_fit(turned):
+    """コマ送りが乱れて位相がどちらの向きとも合わないときは、上下辺で決める。
+
+    上下辺は向きごとに違う範囲を探す。辺が見つからなかった向きを「ずれがない」と数えると、
+    辺がぴったり合う向きの方が、わずかなずれの分だけ負ける(fs006 の 0601)
+    """
+    r = roll(phi=1.2, top=1.73, bottom=25.96, turned=("x",))
+    f = Film(center=2.375, top=1.77, bottom=25.92)
+    if turned:
+        f = replace(f, center=-f.center, top=C.ROW_GAP - f.bottom, bottom=C.ROW_GAP - f.top)
+    a = analysis(f)
+    for way, found in ((r, not turned), (P.turned_roll(r), turned)):  # 辺が見つかるのは、正しい向きだけ
+        edges = refine_tb(a.strip.astype(np.float32), a.u0, f.center - 18.45, f.center + 18.45, way.top, way.bottom, C.TB_RANGE)
+        assert all((e.score >= C.ROLL_TB) == found for e in edges)
+    d = decide(a, r, FrameSettings(center_px=u_to_px(a.map, f.center)))
+    assert (d.confidence, d.turned) == (HIGH, turned)
+    assert errors(d, f).max() < 0.04
+
+
 def test_turned_frame_in_a_roll_without_others():
     """逆向きのコマが基準になければ、逆向きは考えない。位相が合わないので要確認になる"""
     f = Film(center=-1.0)

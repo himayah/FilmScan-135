@@ -428,15 +428,17 @@ def _settle_film_end(left: EdgeCurve, right: EdgeCurve, width: float, film: tupl
 
 def _find_tb(strip: np.ndarray, u0: float, left: EdgeCurve, right: EdgeCurve, ways: list[RollValues],
              ) -> tuple[EdgeCurve, EdgeCurve, bool]:
-    """上下辺と、180度回して置かれたコマかどうか。向きは、位相と上下辺が合う方(同じなら多い方)"""
+    """上下辺と、180度回して置かれたコマかどうか。向きは、位相と上下辺が合う方(同じなら多い方)
+
+    上下辺は向きごとに違う範囲を探すが、向きを比べるときは、得点の高い方の測定値を両方に使う。
+    向きごとの測定値で比べると、辺が見つからなかった向きの方が「ずれがない」ことになる
+    """
     center = (left.mid + right.mid) / 2
-    found = []
-    for w in ways:
-        top, bottom = refine_tb(strip, u0, left.mid, right.mid, w.top, w.bottom, C.TB_RANGE)
-        found.append((misfit(w, center, trusted_mean(top), trusted_mean(bottom)), top, bottom))
-    turned = len(found) > 1 and bool(found[1][0] < found[0][0])
-    _, top, bottom = found[turned]
-    return top, bottom, turned
+    found = [refine_tb(strip, u0, left.mid, right.mid, w.top, w.bottom, C.TB_RANGE) for w in ways]
+    means = [trusted_mean(max(edges, key=lambda e: e.score)) for edges in zip(*found)]
+    fits = [misfit(w, center, *means) for w in ways]
+    turned = len(ways) > 1 and bool(fits[1] < fits[0])
+    return *found[turned], turned
 
 
 def _is_cut(left: EdgeCurve, right: EdgeCurve, width: float, visible: tuple[float, float]) -> bool:
