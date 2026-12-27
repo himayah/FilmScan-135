@@ -11,6 +11,7 @@ def mem():
 def L(r): return r['L'].astype(np.float32)
 def mids(e): return np.array([e[k]['pos']+e[k]['bow']*(1 if k in 'LR' else 2/3) for k in 'LRTB'])
 def corners(r,e): return r['M']([[e['L']['pos'],e['T']['pos']],[e['R']['pos'],e['T']['pos']],[e['R']['pos'],e['B']['pos']],[e['L']['pos'],e['B']['pos']]])
+def info(r,d=0): return dict(r['info'],**{k:tuple(x+d for x in r['info'][k]) for k in('vis','film')})     # d: 格子の原点をずらす量
 def first(p): r=m.pass1(p); r['mem']=mem(); return r
 def scaled(a):
     r,ro,f=a; im,co=load0(r['path']); v=cv2.resize(im,None,fx=f,fy=f,interpolation=cv2.INTER_AREA if f<1 else cv2.INTER_CUBIC); m.load_image=lambda _:(v,co)
@@ -19,24 +20,24 @@ def scaled(a):
     d=m.decide(L(x),x['u0'],x['u1'],x['c0'],ro,None,x['info']); d0=m.decide(L(r),r['u0'],r['u1'],r['c0'],ro,None,r['info'])
     return f,d0['conf']+'→'+d['conf'],float(np.hypot(*(((corners(x,d['edges'])+.5)/f-.5)-corners(r,d0['edges'])).T).max()/r['info']['px_per_mm']),mem()
 def phase(a):
-    r,ro=a; o=[]; e0=mids(m.decide(L(r),r['u0'],r['u1'],r['c0'],ro)['edges'])
-    for d in np.arange(0,P,.25): x=m.decide(L(r),r['u0'],r['u1'],r['c0'],dict(ro,phi=(ro['phi']+d)%P)); o.append((round(float(d),2),x['conf'],float(abs(mids(x['edges'])-e0)[:2].max()),Path(r['path']).stem))
+    r,ro=a; o=[]; e0=mids(m.decide(L(r),r['u0'],r['u1'],r['c0'],ro,None,r['info'])['edges'])
+    for d in np.arange(0,P,.25): x=m.decide(L(r),r['u0'],r['u1'],r['c0'],dict(ro,phi=(ro['phi']+d)%P),None,r['info']); o.append((round(float(d),2),x['conf'],float(abs(mids(x['edges'])-e0)[:2].max()),Path(r['path']).stem))
     return o
 def full(lin,r,e,perf=False): s,pr,_,_=m.measure_tone(m.lum_strip(lin,r['M'],r['u0'],r['u1']),r['u0'],e,m.TONE); return m.render_full(lin,r['M'],r['info'],e,s,pr,m.TONE,perf)
 def preview(a):   # プレビューと書き出しの差(8bit換算)
-    import time; r,ro=a; im,co=load0(r['path']); lin=m.linear_gray(im,co); e=m.decide(L(r),r['u0'],r['u1'],r['c0'],ro)['edges']; st=m.lum_strip(lin,r['M'],r['u0'],r['u1']); s,pr,_,_=m.measure_tone(st,r['u0'],e,m.TONE); o=[Path(r['path']).stem]
+    import time; r,ro=a; im,co=load0(r['path']); lin=m.linear_gray(im,co); e=m.decide(L(r),r['u0'],r['u1'],r['c0'],ro,None,r['info'])['edges']; st=m.lum_strip(lin,r['M'],r['u0'],r['u1']); s,pr,_,_=m.measure_tone(st,r['u0'],e,m.TONE); o=[Path(r['path']).stem]
     for perf in(False,True):
         t=time.time(); p=m.render_preview(st,r['u0'],e,s,pr,m.TONE,perf); t=time.time()-t; f=cv2.resize(np.float32(m.render_full(lin,r['M'],r['info'],e,s,pr,m.TONE,perf)),p.shape[::-1],interpolation=cv2.INTER_AREA); o+=[round(float(abs(p-f).mean()*255),2),round(t,3)]
     return o
 def other(a):
-    r,ro,k=a; e=m.decide(L(r),r['u0'],r['u1'],r['c0'],ro); im,co=load0(r['path']); lin=m.linear_gray(im,co)
+    r,ro,k=a; e=m.decide(L(r),r['u0'],r['u1'],r['c0'],ro,None,r['info']); im,co=load0(r['path']); lin=m.linear_gray(im,co)
     if k=='srgb':     # P3 → sRGB のPNGに変換して同じ仕上がりになるか
         pr=ImageCms.ImageCmsProfile(io.BytesIO(m.pillow_heif.open_heif(str(r['path'])).info['icc_profile'])); q=Path(tempfile.mkdtemp())/'x.png'; ImageCms.profileToProfile(Image.fromarray(im),pr,ImageCms.createProfile('sRGB')).save(q); l2=m.linear_gray(*load0(q)); q.unlink(); q.parent.rmdir(); z=[]
         for y in(lin,l2): z.append(full(y,r,e['edges']))
         return k,float(abs(z[0]-z[1]).mean()*255)
     if k=='px':       # 格子の原点が1孔ずれても、保存した位置から同じ枠になるか
         c=e['coarse']['c']; px=r['M']([[c,D/2]])[0]; M2=lambda uv:r['M'](np.asarray(uv,float)-[P,0]); n1,n2=m.u_of_px(r['M'],px),m.u_of_px(M2,px)
-        a1=m.decide(L(r),r['u0'],r['u1'],r['c0'],ro,n1); a2=m.decide(L(r),r['u0']+P,r['u1']+P,dict(r['c0'],c=r['c0']['c']+P),ro,n2); return k,float(abs(mids(a2['edges'])[:2]-P-mids(a1['edges'])[:2]).max())
+        a1=m.decide(L(r),r['u0'],r['u1'],r['c0'],ro,n1,info(r)); a2=m.decide(L(r),r['u0']+P,r['u1']+P,dict(r['c0'],c=r['c0']['c']+P),ro,n2,info(r,P)); return k,float(abs(mids(a2['edges'])[:2]-P-mids(a1['edges'])[:2]).max())
     q=corners(r,e['edges']); y=full(lin,r,e['edges'])
     g,h=q[1]-q[0],q[2]-q[1]
     if g[0]*h[1]-g[1]*h[0]<0: q=q[::-1]
@@ -67,4 +68,4 @@ if __name__=='__main__':   # 引数に「残り」を付けると、時間のか
             for i,r in enumerate(G[name]):
                 if id(r) in ids: v[i]['e0']=copy.deepcopy(r['e0']); [v[i]['e0'][k].update(pos=r['e0'][k]['pos']+1.5) for k in 'LR']
             z=m.roll_values(v); print(name,n,'枚の位相を1.5mmずらす: 警告',z['mixed'],'位相',z['phi'],'元',round(RO[name]['phi'],2))
-    z=m.roll_values(G['fs002'][-8:]); print('基準不足:',z['n'],z['phi'],collections.Counter(m.decide(L(r),r['u0'],r['u1'],r['c0'],z)['conf'] for r in G['Samples'][:8]))
+    z=m.roll_values(G['fs002'][-8:]); print('基準不足:',z['n'],z['phi'],collections.Counter(m.decide(L(r),r['u0'],r['u1'],r['c0'],z,None,r['info'])['conf'] for r in G['Samples'][:8]))

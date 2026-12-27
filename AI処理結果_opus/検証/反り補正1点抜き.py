@@ -31,5 +31,5 @@ if __name__=='__main__':
     z=np.array([np.median(x,0) for x in O]); print('反り込みの方が良い画像',(z[:,1]<z[:,0]).sum(),'/',len(z))
     import tempfile; TMP=tempfile.mkdtemp(); T=[]
     for p in F[::19][:4]:
-        r=m.pass1(p); ro=dict(m.NOMINAL); x=m.pass2((r,ro,Path(TMP),False,0,None,True,False)); T.append((r['t_load'],r['t_ana']+x['t_dec'],x['t_ren'])); print(p.stem,'読込%.2f 解析%.2f 描画(再読込込み)%.2f'%T[-1])
+        r=m.pass1(p); ro=dict(m.NOMINAL,n=0); x=m.pass2((r,ro,Path(TMP),False,0,None,True,False)); T.append((r['t_load'],r['t_ana']+x['t_dec'],x['t_ren'])); print(p.stem,'読込%.2f 解析%.2f 描画(再読込込み)%.2f'%T[-1])
     import shutil; shutil.rmtree(TMP)

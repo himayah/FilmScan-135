@@ -18,8 +18,8 @@ if __name__=='__main__':
     conf={r['コマ']:r['確信度'] for r in csv.DictReader(open(O+'../計測結果.csv',encoding='utf-8-sig'))}
     for f in sorted(os.listdir(O)):
         n=f[:-4]
-        if conf[n] in('REVIEW','MANUAL'): continue
+        if conf[n]=='REVIEW': continue
         g=np.rot90(rd(n[4:]),-man.get(n,0)).astype(float); h,w=g.shape; v=[g[:h//4].mean(),g[:,-w//4:].mean(),g[-h//4:].mean(),g[:,:w//4].mean()]; k=int(np.argmax(v)); t+=1   # 明るい辺を上: 上0 右1 下2 左3
         if k==man.get(n,0): ok+=1
         else: bad.append((n[4:],man.get(n,0),k))
-    print('「最も明るい辺が上」規則',ok,'/',t,bad); print('回転なしのまま正しい',sum(1 for n in conf if conf[n] not in('REVIEW','MANUAL') and n not in man),'/',t)
+    print('「最も明るい辺が上」規則',ok,'/',t,bad); print('回転なしのまま正しい',sum(1 for n in conf if conf[n]!='REVIEW' and n not in man),'/',t)
