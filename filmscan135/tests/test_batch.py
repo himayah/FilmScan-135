@@ -2,6 +2,9 @@
 
 import shutil
 import signal
+import subprocess
+import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
@@ -157,6 +160,22 @@ def test_export_and_failures(workers, roll_folder, tmp_path):
     assert {x.status for x in workers.export(jobs, r)} == {ExportStatus.SKIPPED}
 
 
+def test_pictures_for_the_contact_sheet(workers, roll_folder, tmp_path):
+    """作るときだけ、縮めた画像が付く。同じ名前のファイルがあって書き出さないコマにも付く"""
+    jobs, r = _jobs(workers, roll_folder, tmp_path / "out")
+    assert all(x.small is None for x in workers.export(jobs, r))
+    before = {p.name: p.read_bytes() for p in (tmp_path / "out").iterdir()}
+    r = replace(r, on_conflict="skip", contact_sheet=True, mirror=True)
+    got = {x.frame_id: x for x in workers.export([replace(jobs[0], turns=1), *jobs[1:]], r)}
+    assert {x.status for x in got.values()} == {ExportStatus.SKIPPED}
+    assert {p.name: p.read_bytes() for p in (tmp_path / "out").iterdir()} == before
+    tall, wide = got["IMG_1.png"].small, got["IMG_2.png"].small
+    assert tall.shape[0] == wide.shape[1] == 480 and tall.shape[1] == pytest.approx(320, abs=8)  # 向きも、書き出しと同じ
+    with Image.open(jobs[1].dst) as im:
+        plain = np.asarray(im.resize(wide.shape[::-1], Image.Resampling.BOX)).astype(float)
+    assert np.abs(plain[:, ::-1] - wide).mean() < 2 < np.abs(plain - wide).mean()  # 裏返し
+
+
 def test_unexpected_error_does_not_stop_the_others(workers, roll_folder, tmp_path):
     jobs, r = _jobs(workers, roll_folder, tmp_path / "out")
     jobs[1] = replace(jobs[1], tone=None)  # 子プロセスの中で AttributeError になる
@@ -233,6 +252,23 @@ def test_dead_worker():
 # ---------------------------------------------------------------- CLI
 
 
+def test_children_follow_the_parent():
+    """アプリが強制終了されても、子プロセスが残らない"""
+    code = ("import os\n"
+            "from filmscan135.app.batch import Workers\n"
+            "w = Workers(2)\n"
+            "w._pool.submit(os.getpid).result()\n"
+            "print(*w._pool._processes, flush=True)\n"
+            "os._exit(1)")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    children = [int(x) for x in done.stdout.split()]
+    end = time.monotonic() + 15
+    while any(map(strips._is_running, children)):
+        assert time.monotonic() < end
+        time.sleep(0.1)
+    assert children
+
+
 def test_cli(roll_folder, tmp_path, capsys):
     before = {p.name: p.read_bytes() for p in roll_folder.iterdir()}
     out = tmp_path / "出力"
@@ -271,6 +307,18 @@ def test_cli_exit_code(roll_folder, tmp_path, capsys):
     assert cli.main(args) == 0
     assert "画面で決めた設定" in capsys.readouterr().out
     assert (folder / "filmscan135.json").read_text("utf8") == "{"
+
+
+def test_cli_contact_sheet(roll_folder, tmp_path, capsys):
+    out, name = tmp_path / "out", f"{roll_folder.name}_コンタクトシート.jpg"
+    args = [str(roll_folder), "--out", str(out), "--jobs", "3", "--contact-sheet", "--on-conflict", "overwrite"]
+    assert cli.main(args) == 1  # 枠を決められない写真があるので1
+    assert f"コンタクトシート {name}\n" in capsys.readouterr().out
+    assert sorted(p.name for p in out.iterdir()) == [f"IMG_{i}_positive.jpg" for i in (1, 2, 3)] + [name]
+    (out / name).unlink()
+    (out / name).mkdir()
+    assert cli.main(args) == 1
+    assert "コンタクトシートを作れませんでした: 書き出し先に保存できませんでした" in capsys.readouterr().out
 
 
 def test_cli_with_many_frames(roll_folder, tmp_path, monkeypatch, local_data):

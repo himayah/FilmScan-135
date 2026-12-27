@@ -12,7 +12,7 @@ from samples import REFERENCE
 
 from filmscan135 import cli
 from filmscan135.core.models import ToneSettings
-from filmscan135.imaging.render import auto_turns, finish, make_display_strip, render_export, render_full, render_preview
+from filmscan135.imaging.render import auto_turns, finish, load_linear, make_display_strip, render_export, render_full, render_preview
 from filmscan135.imaging.saver import taken_at
 from filmscan135.imaging.tone import measure_tone
 
@@ -28,7 +28,8 @@ def _render(job):
     a, box, mirror, turns, check_export = job
     strip = make_display_strip(a.path, a)
     p = measure_tone(strip, box)
-    full = render_full(a.path, a, box, p, AUTO, False)
+    lin = load_linear(a.path)[1]
+    full = render_full(lin, a, box, p, AUTO, False)
     final = finish(full, mirror, turns)
     with Image.open(REFERENCE / "positive" / f"{a.path.stem}.jpg") as im:
         ref = np.asarray(im).astype(np.float32)
@@ -37,7 +38,7 @@ def _render(job):
     diff = np.abs(_shrink(final * 255, size) - _shrink(ref, size)).mean() if ref.shape == final.shape else np.inf
     preview = []
     for perforation in (False, True):
-        big = render_full(a.path, a, box, p, AUTO, True) if perforation else full
+        big = render_full(lin, a, box, p, AUTO, True) if perforation else full
         small = render_preview(strip, box, p, AUTO, perforation, 1040)
         preview.append(float(np.abs(_shrink(big, small.shape[::-1]) - small).mean() * 255))
     same = np.array_equal(full, render_export(a.path, a, box, AUTO, False)) if check_export else None

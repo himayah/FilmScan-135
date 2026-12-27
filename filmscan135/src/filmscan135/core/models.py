@@ -22,7 +22,7 @@ class Confidence(str, Enum):
 
 class EdgeSource(str, Enum):
     MEASURED = "measured"
-    INFERRED = "inferred"  # 反対側の辺+コマ長
+    INFERRED = "inferred"  # 反対側の辺と、ロールのコマ長・位相から推定
     ROLL = "roll"  # ロール値
     PLACEHOLDER = "placeholder"  # 仮置き
     MANUAL = "manual"
@@ -188,3 +188,4 @@ class RollSettings:
     jpeg_quality: int = 94
     tiff_bit_depth: int = 16
     on_conflict: str = "suffix"
+    contact_sheet: bool = False  # コンタクトシートも作る

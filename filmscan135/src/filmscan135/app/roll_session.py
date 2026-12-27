@@ -407,6 +407,17 @@ class RollSession:
         f = self._frames[name]
         return candidates(f.analysis, self.roll, f.auto) if self._movable(f) else []
 
+    def position(self, name: str) -> float | None:
+        """今の枠の中心 u [mm]。手で指定してあれば、その位置。枠を動かせないコマは None"""
+        f = self._frames[name]
+        return self._position(f) if self._movable(f) else None
+
+    def box_at(self, name: str, u: float) -> FrameBox | None:
+        """枠を u [mm] へ動かしたときの枠。まだ判定していなければ None"""
+        f = self._frames[name]
+        d = f.placed.get(_center_px(f.analysis, u)) if self._movable(f) else None
+        return d and d.box
+
     def can_approve(self, name: str) -> bool:
         """「この枠で確定」を押せる。再判定が終わるまでは押せない"""
         f = self._frames[name]

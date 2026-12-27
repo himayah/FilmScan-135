@@ -16,7 +16,7 @@ from collections import Counter
 from pathlib import Path
 from threading import Event
 
-from .app.batch import ExportStatus, Frame, Workers, output_folder, plan_export
+from .app.batch import ContactSheet, ExportStatus, Frame, Workers, output_folder, plan_export
 from .app.sidecar import Sidecar
 from .app.strips import StripStore, clean_cache
 from .core.exceptions import FilmScanError
@@ -54,6 +54,7 @@ def _parser() -> argparse.ArgumentParser:
     ap.add_argument("--on-conflict", choices=ON_CONFLICT, default="suffix",
                     help="同じ名前のファイルがあるとき。suffix=番号を付ける(既定)、overwrite=上書き、skip=書き出さない")
     ap.add_argument("--include-unreviewed", action="store_true", help="要確認のコマも書き出す。付けなければ除く")
+    ap.add_argument("--contact-sheet", action="store_true", help="書き出すコマを1枚に並べた画像(コンタクトシート)も作る")
     ap.add_argument("--jobs", type=_jobs, help="同時に動かすプロセスの数(既定は、空きメモリとCPUから決める)")
     return ap
 
@@ -73,7 +74,7 @@ def main(argv: list[str] | None = None) -> int:
     if not o.folder.is_dir():
         ap.error(f"フォルダがありません: {o.folder}")
     settings = RollSettings(include_perforation=o.perforation, mirror=o.mirror, output_dir=o.out,
-                            output_format=o.format, jpeg_quality=o.quality, on_conflict=o.on_conflict)
+                            output_format=o.format, jpeg_quality=o.quality, on_conflict=o.on_conflict, contact_sheet=o.contact_sheet)
     try:
         out = output_folder(o.folder, settings)
     except ValueError as ex:
@@ -113,13 +114,18 @@ def _run(o: argparse.Namespace, photos: list[Path], settings: RollSettings, out:
         frames, roll = _decide([found[p.name] for p in photos], strips)
         _report(frames, roll)
         plan = plan_export(o.folder, photos, frames, settings, include_unreviewed=o.include_unreviewed)
+        sheet = ContactSheet(o.folder, plan.jobs, settings)
         results = []
-        for r in workers.export(plan.jobs, settings, cancel):
+        for r in sheet.collect(workers.export(plan.jobs, settings, cancel), cancel):
             results.append(r)
             _progress(f"書き出しています {len(results)} / {len(plan.jobs)}", len(results) == len(plan.jobs))
 
     count = Counter(r.status for r in results)
     print(f"\n書き出し {count[ExportStatus.SAVED]}枚 → {out}({time.perf_counter() - start:.0f}秒)")
+    if sheet.path:
+        print(f"コンタクトシート {sheet.path.name}")
+    if sheet.error:
+        print(f"コンタクトシートを作れませんでした: {sheet.error}")
     if count[ExportStatus.SKIPPED]:
         print(f"同じ名前のファイルがあるので書き出さなかった写真 {count[ExportStatus.SKIPPED]}枚")
     if plan.unreviewed:
@@ -133,7 +139,7 @@ def _run(o: argparse.Namespace, photos: list[Path], settings: RollSettings, out:
             print(f"失敗 {r.frame_id}: {r.error}({r.detail})")
     if count[ExportStatus.CANCELLED]:
         print(f"中止しました。残り {count[ExportStatus.CANCELLED]}枚は書き出していません")
-    return 1 if plan.no_frame or count[ExportStatus.FAILED] or count[ExportStatus.CANCELLED] else 0
+    return 1 if plan.no_frame or sheet.error or count[ExportStatus.FAILED] or count[ExportStatus.CANCELLED] else 0
 
 
 def _decide(items, strips: StripStore):

@@ -1,0 +1,121 @@
+"""画面の文言(GUI設計書5.4)。判定の理由は、利用者の言葉と「次にすること」に置き換える。"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from pathlib import PurePath
+
+from ..app.batch import Frame
+from ..app.roll_session import Category
+from ..core.models import Confidence
+from ..imaging import pipeline as P
+
+APP = "filmscan135"
+
+LABELS = {
+    Category.ANALYZING: "解析中",
+    Category.NOT_ANALYZED: "未解析",
+    Category.EXCLUDED: "書き出さない",
+    Category.APPROVED: "確認済み",
+    Category.REVIEW: "要確認",
+    Category.MANUAL: "手動調整",
+    Category.ESTIMATED: "一部推定",
+    Category.AUTO: "自動",
+}
+NO_BOX = "枠を検出できません"
+
+MIRROR = "裏返し(文字が鏡文字のとき)"
+PERFORATION = "パーフォレーションまで含める"
+PERFORATION_TIP = "このフォルダの全コマを、送り穴のある縁まで含めて切り出します。\nオフにすると、画像の部分だけを切り出します。"
+FORMATS = "対応する形式: HEIC、JPEG、PNG、TIFF"
+CONDITIONS = """<p>スマートフォンで撮った、白黒ネガ(135)の写真のフォルダを選んでください。<br>1つのフォルダを、1本のフィルムとして扱います。</p>
+<p>きれいに切り出すための撮り方:</p>
+<ul>
+<li>フィルムの両側の送り穴を写す(片側4個以上)</li>
+<li>コマの両端の外側に、2mm以上の余白を写す</li>
+<li>フィルムの表裏を、フォルダの中でそろえる(180度の回転は混ざってもかまいません)</li>
+<li>模様のない、明るく均一な面の上で撮る</li>
+</ul>
+<p>元の写真は変更しません。</p>"""
+
+_DRAG = "枠が合っていれば確定、ずれていれば枠を左右にドラッグして合わせてください。"
+_EDGES = "枠が合っていれば確定、ずれていれば枠の辺を動かして合わせてください。"
+
+# 判定の理由 → (何が起きているか, 次にすること)。次にすることがあるものは、要確認の理由
+REASONS: dict[str, tuple[str, str]] = {
+    P.WEAK_EDGES: ("左右の縁がはっきり写っていません。", _DRAG),
+    P.CUT: ("コマの端が写真に写っていないか、余白が足りません。写っていない部分は黒になります。", "枠が合っていれば確定してください。"),
+    P.WEAK_AND_WIDTH: ("片側の縁が弱く、コマの長さがほかのコマと違います。", _DRAG),
+    P.DISAGREE: ("ほかのコマとの並びと、このコマだけで見た位置が合いません。", _DRAG),
+    P.SMALL_MARGIN: ("ほかの位置とも似ていて、コマの位置を決めきれません。", _DRAG),
+    P.INFER_CONFLICT: ("片側の縁が見えず、ほかのコマの長さと並びのどちらとも合う位置がありません。", _DRAG),
+    P.OWN_LINE: ("前後のコマの並びと、このコマの中の線とで、縁の位置が合いません。", _DRAG),
+    P.NO_WIDTH: ("片側の縁が見えません。はっきり写ったコマが少なく、コマの長さも決められないので、枠の大きさが違うかもしれません。", _EDGES),
+    P.FILM_CUT: ("コマの途中でフィルムが切れています。", "残っている部分に" + _EDGES),
+    P.END_DISAGREE: ("フィルムの切り口の近くで、コマの長さがほかのコマと違います。", _DRAG),
+    P.END_HIDDEN: ("コマの縁が、フィルムの切り口に隠れているかもしれません。", _DRAG),
+    P.BAD_LATTICE: ("送り穴の並びがゆがんでいて、枠の位置がずれているかもしれません。", _DRAG),
+    P.LEFT_INFERRED: ("片側の縁が弱いため、反対側の縁とほかのコマから推定しました。", ""),
+    P.RIGHT_INFERRED: ("片側の縁が弱いため、反対側の縁とほかのコマから推定しました。", ""),
+    P.WEAK_BUT_CLEAR: ("とても薄いコマですが、前後のコマとの間が透明なことから位置を確かめました。", ""),
+    P.LEFT_AT_END: ("コマの縁がフィルムの切り口と重なっているため、反対側の縁とほかのコマの長さから推定しました。", ""),
+    P.RIGHT_AT_END: ("コマの縁がフィルムの切り口と重なっているため、反対側の縁とほかのコマの長さから推定しました。", ""),
+    P.TB_FROM_ROLL: ("上下の辺は、ほかのコマの値を使いました。", ""),
+    P.NO_PHASE: ("はっきり写ったコマが少ないか、コマの並びがそろっていないため、ほかのコマと比べて確かめていません。", ""),
+}
+
+TWISTED = "四隅の丸がねじれているので、確定できません。丸をコマの角に合わせ直してください。"
+_THIN = "とても薄いコマです。"
+BLACK_FILM = "フィルムの端が写っていない部分は黒になります。"
+BLACK_PHOTO = "写真に写っていない部分は黒になります。"
+
+
+def explain(category: Category, frame: Frame | None, *, moved: bool = False, pending: bool = False,
+            thin: bool = False, black: str = "") -> str:
+    """コマの状態の説明と、次にすること。black は、写っていない部分があるときに添える文"""
+    if category is Category.ANALYZING:
+        return "すべてのコマの解析が終わると、枠を確かめて調整できます。"
+    if category is Category.NOT_ANALYZED or frame is None:
+        return "まだ解析していません。「解析を再開」を押すと、続きから解析します。"
+    if pending:
+        return "この位置で、コマの縁を探しています…"
+    if category is Category.EXCLUDED:
+        return "このコマは書き出しません。"
+    if category is Category.APPROVED:
+        return "枠を確認しました。" + black
+    if frame.decision.box is None:
+        return _no_box(frame)
+    if moved:
+        return "手で調整した枠です。" + ("よければ確定してください。" if category is Category.REVIEW else "") + black
+    before = _THIN if thin else ""
+    if category is Category.REVIEW:
+        what, todo = _reason(frame.auto.reasons, True) or ("", _DRAG)
+        return before + what + todo + (black if P.CUT not in frame.auto.reasons else "")
+    what, _ = _reason(frame.auto.reasons, False) or ("四辺とも検出できました。", "")
+    return (before if P.WEAK_BUT_CLEAR not in frame.auto.reasons else "") + what + black
+
+
+def _reason(reasons: Sequence[str], review: bool) -> tuple[str, str] | None:
+    """最初に当てはまった理由"""
+    return next((REASONS[r] for r in reasons if r in REASONS and bool(REASONS[r][1]) == review), None)
+
+
+def _no_box(frame: Frame) -> str:
+    a = frame.analysis
+    if a.size is None:
+        return f"{a.error}。ファイルが壊れていないか確かめてください。"
+    if frame.auto.confidence is Confidence.FAILED and a.map is None:
+        return f"{a.error}。コマの四隅に丸を合わせて確定してください。フィルムの反りは補正されません。"
+    return "このコマは処理できませんでした。コマを開き直すか、「フィルム」メニューの「解析し直す」を試してください。"
+
+
+def some(names: Sequence[str], limit: int = 5) -> str:
+    """コマの名前を並べる。多ければ、残りは数だけ"""
+    rest = len(names) - limit
+    return "、".join(names[:limit]) + (f" ほか{rest}コマ" if rest > 0 else "")
+
+
+def title(name: str, names: Sequence[str]) -> str:
+    """画面に出すコマの名前。拡張子だけが違う写真があるときは、拡張子も付ける"""
+    stem = PurePath(name).stem
+    return name if sum(PurePath(n).stem == stem for n in names) > 1 else stem

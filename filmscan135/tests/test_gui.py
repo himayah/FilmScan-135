@@ -1,0 +1,823 @@
+"""画面(GUI設計書7章)。合成写真のフォルダを開き、マウスとキーで操作する"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import cv2
+import gui_kit
+import numpy as np
+import pytest
+from gui_kit import HIGH1, HIGH2, HIGH3, HIGH4, NAMES, NOHOLE, SHIFT, TURNED, WEAK1, WEAK2, at, drag, hover, key, pause, settle, wait
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QImage, QShortcut
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QCheckBox, QLabel, QPushButton
+from samples import once
+
+from filmscan135.app import roll_session
+from filmscan135.app.roll_session import Category
+from filmscan135.app.sidecar import NAME as SIDECAR
+from filmscan135.core.exceptions import SettingsSaveError
+from filmscan135.gui import export_dialog, main_window, pictures, strings
+from filmscan135.gui.frame_delegate import names_in
+from filmscan135.gui.frame_list import FILTERS
+from filmscan135.gui.memory import Memory
+from filmscan135.imaging import constants as C
+from filmscan135.imaging import pipeline
+from filmscan135.imaging.loader import load_rgb
+
+pytestmark = [pytest.mark.usefixtures("local_data", "raised")]
+ENTER, LEFT, RIGHT, UP, DOWN = Qt.Key.Key_Return, Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down
+
+
+@pytest.fixture(scope="session")
+def photos(tmp_path_factory):
+    """(フォルダ, 解析結果)。作るのに時間がかかるので、並行して走るほかのプロセスと共有する"""
+    root = tmp_path_factory.getbasetemp()
+    if "PYTEST_XDIST_WORKER" in os.environ:
+        root = root.parent
+    return root / "gui_photos", once(root / "gui", lambda: gui_kit.make_photos(root / "gui_photos"))
+
+
+@pytest.fixture
+def folder(photos, tmp_path):
+    return Path(shutil.copytree(photos[0], tmp_path / "ロール1"))
+
+
+@pytest.fixture
+def workers(photos):
+    return gui_kit.FakeWorkers(photos[1])
+
+
+@pytest.fixture(autouse=True)
+def answers(monkeypatch):
+    """メッセージボックスの代わり。told に文言が入り、replies から答える"""
+
+    class Answers:
+        told, asked, replies = [], [], []
+
+    a = Answers()
+    a.told, a.asked, a.replies = [], [], []
+    for m in (main_window, export_dialog):
+        monkeypatch.setattr(m, "tell", lambda parent, text: a.told.append(text))
+        monkeypatch.setattr(m, "ask", lambda parent, text, yes, no: (a.asked.append(text), a.replies.pop(0))[1])
+    return a
+
+
+@pytest.fixture
+def opener(workers, monkeypatch):
+    monkeypatch.setattr(pictures, "worker_count", lambda *_: 1)  # テストどうしで、サムネイルの計算を奪い合わない
+    opened = []
+
+    def f(folder=None, **kw):
+        opened.append(gui_kit.open_window(workers, folder, **kw))
+        return opened[-1]
+
+    yield f
+    for w in opened:
+        w.controller.shutdown()
+        w.deleteLater()
+    pause(0)
+
+
+@pytest.fixture
+def w(opener, folder):
+    return opener(folder)
+
+
+@pytest.fixture
+def raised(monkeypatch):
+    """シグナルの先で起きた例外は、そのままではテストに伝わらない"""
+    found = []
+    monkeypatch.setattr(sys, "excepthook", lambda *e: found.append(e))
+    yield found
+    assert not found
+
+
+def show(w, name):
+    w.open_frame(name)
+    settle(w)
+    return w.controller.session
+
+
+def edges(s, name):
+    b = s.box(name)
+    return np.array([b.left.mid, b.right.mid, b.top.mid, b.bottom.mid])
+
+
+def shape(w, name):
+    """見えている仕上がりの (幅, 高さ)"""
+    p = w.controller.pictures.preview(name)
+    return p.width(), p.height()
+
+
+# ---------------------------------------------------------------- 開く、解析
+
+
+def test_open_folder(opener, workers, folder):
+    w = opener()
+    assert w.pages.currentWidget() is w.start and not w.export_button.isEnabled() and not w.tabs[1].isEnabled()
+    gate = threading.Event()
+    workers.before_analysis = lambda name: name == HIGH2 and gate.wait(20)
+    w.open_folder(folder)
+    c = w.controller
+    wait(lambda: c.progress == (3, 8))
+    assert w.pages.currentWidget() is w.grid and names_in(w.grid.grid) == NAMES
+    assert w.count.text() == "解析しています 3 / 8" and w.progress.isVisible() and w.stop.isVisible()
+    assert not w.export_button.isEnabled() and not w.grid.turn[0].isEnabled()
+    assert c.pictures.thumb(HIGH1) is not None and c.pictures.thumb(HIGH2) is None  # 仮のサムネイル
+    w.open_frame(HIGH1)  # 解析中でも、終わったコマは仮の枠で見られる。枠は動かせない
+    wait(lambda: c.pictures.strip(HIGH1) is not None)
+    assert w.frame.badge.text().count("解析中") and not w.frame.approve.isEnabled() and not w.frame.after.isEnabled()
+    gate.set()
+    settle(w)
+    assert {n: c.session.category(n).value for n in NAMES} == {
+        HIGH1: "auto", WEAK1: "review", TURNED: "auto", HIGH2: "auto", NOHOLE: "review", WEAK2: "review", HIGH3: "auto", HIGH4: "auto"}
+    assert "要確認 3" in w.count.text() and not w.progress.isVisible() and w.export_button.isEnabled()
+    assert w.statusBar().currentMessage() == "解析が終わりました。要確認が 3コマあります。"
+    assert w.windowTitle() == "ロール1 - filmscan135" and Memory().recent == [folder]
+    wait(lambda: all(c.pictures._thumb_current(n) for n in NAMES))
+    assert all(c.pictures.thumb(n) for n in NAMES)
+
+
+def test_stop_and_resume(opener, workers, folder):
+    w = opener()
+    gate = threading.Event()
+    workers.before_analysis = lambda name: name == HIGH3 and gate.wait(20)
+    w.open_folder(folder)
+    c = w.controller
+    wait(lambda: c.progress == (6, 8))
+    w.stop.click()
+    assert w.count.text() == "中止しています…" and not w.stop.isEnabled()
+    gate.set()
+    settle(w)
+    assert c.session.not_analyzed == [HIGH3, HIGH4] and "未解析 2" in w.count.text() and w.resume.isVisible()
+    show(w, HIGH4)
+    assert "まだ解析していません" in w.frame.text.text() and not w.frame.side.turn[0].isEnabled()
+    w.resume.click()
+    settle(w)
+    assert c.session.not_analyzed == [] and not w.resume.isVisible() and c.session.box(HIGH4) is not None
+
+
+def test_reanalyze_keeps_settings(w):
+    s = show(w, HIGH1)
+    w.controller.rotate([HIGH1], 1)
+    number = s.number
+    w.reanalyze_action.trigger()
+    settle(w)
+    assert s.number != number and s.turns(HIGH1) == 1 and not s.can_undo and w.controller.current == HIGH1
+
+
+def test_folder_without_photos(opener, tmp_path, answers):
+    w = opener()
+    (tmp_path / "空").mkdir()
+    w.open_folder(tmp_path / "空")
+    assert w.pages.currentWidget() is w.empty and not w.tabs[0].isEnabled() and w.count.text() == ""
+    w.open_folder(tmp_path / "ない")
+    assert "フォルダを開けませんでした" in answers.told[0] and w.controller.session.folder.name == "空"
+    assert [p.name for p in Memory().recent] == ["空"]
+
+
+# ---------------------------------------------------------------- 確定
+
+
+def test_enter_goes_through_reviews(w):
+    s = show(w, WEAK1)
+    box = w.frame.frames
+    box.filter.setCurrentIndex(1)
+    box.filter.activated.emit(1)
+    assert names_in(box.list) == [WEAK1, NOHOLE, WEAK2] and box.filter.currentText() == "要確認(3)"
+    key(box.list, ENTER)
+    assert s.category(WEAK1) is Category.APPROVED and w.controller.current == NOHOLE and names_in(box.list) == [NOHOLE, WEAK2]
+    key(box.list, ENTER)  # 四隅を指定するまでは、確定できない
+    assert s.category(NOHOLE) is Category.REVIEW and not w.frame.approve.isEnabled()
+    key(box.list, DOWN)
+    pause(0)
+    assert w.controller.current == WEAK2
+    settle(w)
+    w.frame.approve.click()
+    assert w.controller.current == NOHOLE  # 後ろになければ、先頭に戻って探す
+    drag(w.frame.quad, w.frame.quad.corners()[0].toPoint(), w.frame.quad.corners()[0].toPoint() + QPoint(20, 10))
+    key(w.frame.quad, ENTER)
+    assert s.counts()[Category.REVIEW] == 0 and "もうありません" in w.statusBar().currentMessage()
+    assert "要確認なし" in w.count.text() and len(names_in(box.list)) == len(NAMES)
+    assert not box.filter.model().item(1).isEnabled()  # 0件の項目は選べない
+
+
+def test_cannot_approve_while_waiting(w, monkeypatch):
+    s = show(w, WEAK1)
+    gate, real = threading.Event(), roll_session.decide
+    monkeypatch.setattr(roll_session, "decide", lambda *a: (gate.wait(20), real(*a))[1])
+    before = edges(s, WEAK1)
+    w.controller.move(s.position(WEAK1) + 2.0)
+    assert s.is_pending(WEAK1) and not w.frame.approve.isEnabled() and "探しています" in w.frame.text.text()
+    key(w.frame.frames.list, ENTER)
+    w.frame.approve.click()
+    assert s.category(WEAK1) is Category.REVIEW and not s.settings(WEAK1).approved and w.controller.current == WEAK1
+    p = at(w, before[0], 14)
+    drag(w.frame.strip.viewport(), p, p + QPoint(12, 0))  # 見えている枠は前のものなので、辺は動かせない
+    assert not s.settings(WEAK1).edge_offset_mm
+    gate.set()
+    settle(w)
+    assert w.frame.approve.isEnabled() and not s.settings(WEAK1).approved  # 押された Enter は、後から効かない
+
+
+def test_estimated_and_manual_can_be_approved(w):
+    s = show(w, HIGH1)
+    assert not w.frame.approve.isEnabled()
+    key(w.frame.frames.list, ENTER)
+    assert not s.settings(HIGH1).approved and "確定しなくても" in w.statusBar().currentMessage()
+    w.controller.move_edge("L", 0.5, object())
+    assert s.category(HIGH1) is Category.MANUAL and w.frame.approve.isEnabled() and w.frame.side.reset.isEnabled()
+    w.frame.side.reset.click()
+    assert s.category(HIGH1) is Category.AUTO and not w.frame.side.reset.isEnabled()
+
+
+# ---------------------------------------------------------------- 帯の上の操作
+
+
+@pytest.mark.parametrize("name, mirror", [(HIGH1, False), (HIGH1, True), (TURNED, False), (TURNED, True)])
+def test_drag_frame_follows_the_mouse(w, name, mirror):
+    """裏返しや180度のときも、見た目の左右どおりに動く"""
+    s = show(w, name)
+    w.controller.set_mirror(mirror)
+    before, view = edges(s, name), w.frame.strip.viewport()
+    c = s.position(name)
+    start = at(w, c, 14)
+    ppm = abs(w.frame.strip.transform().m11())
+    drag(view, start, start + QPoint(round(4.75 * ppm), 0))  # 画面の右へ、送り穴1つ分
+    settle(w)
+    moved = edges(s, name)
+    seen = [w.frame.strip.mapFromScene(x[0], 14).x() for x in (before, moved)]
+    assert seen[1] - seen[0] == pytest.approx(4.75 * ppm, abs=0.6 * ppm)
+    assert min(abs(u - s.position(name)) for u in s.candidates(name)) < 0.01  # 候補に吸着する
+    w.undo_action.trigger()  # 1回のドラッグは1手
+    assert edges(s, name) == pytest.approx(before) and not s.can_undo
+    key(w.frame.frames.list, RIGHT)  # 逆向きのコマがあるロールでは、候補は送り穴1つ分より細かく並ぶ
+    settle(w)
+    assert ppm < w.frame.strip.mapFromScene(edges(s, name)[0], 14).x() - seen[0] <= seen[1] - seen[0] + 1
+
+
+def test_click_outside(w):
+    s = show(w, HIGH1)
+    view, right = w.frame.strip.viewport(), edges(s, HIGH1)[1]
+    p = at(w, right + 2.0, 14)
+    hover(view, p)
+    target = w.frame.strip._hover  # 押す前に、移動先を示す
+    assert target.box.left.mid < right + 2.0 < target.box.right.mid and edges(s, HIGH1)[1] == right
+    QTest.mouseClick(view, gui_kit.LEFT, gui_kit.NONE, p)
+    settle(w)
+    b = s.box(HIGH1)
+    assert b.left.mid < right + 2.0 < b.right.mid and s.position(HIGH1) == pytest.approx(target.u, abs=0.01)
+    hover(view, at(w, s.position(HIGH1), 14))
+    assert w.frame.strip._hover is None
+
+
+def test_shift_drag_is_free(w):
+    s = show(w, WEAK1)
+    view, u = w.frame.strip.viewport(), s.position(WEAK1)
+    ppm = abs(w.frame.strip.transform().m11())
+    start = at(w, u, 14)
+    end = start + QPoint(round(1.4 * ppm), 0)
+    drag(view, start, end, SHIFT, release=False)
+    assert s.position(WEAK1) == u and w.frame.strip._ghost == pytest.approx(u + 1.4, abs=0.05)  # 離すまでは、行き先を見せるだけ
+    QTest.mouseRelease(view, gui_kit.LEFT, SHIFT, end)
+    settle(w)
+    assert s.position(WEAK1) == pytest.approx(u + 1.4, abs=0.05) and min(abs(x - s.position(WEAK1)) for x in s.candidates(WEAK1)) > 1
+    assert s.box(WEAK1).center == pytest.approx(u + 1.4, abs=C.PHASE_TOL)
+    assert s.category(WEAK1) is Category.REVIEW  # 動かしただけでは、要確認のまま
+
+
+def test_shift_drag_finds_edges(w):
+    """0.45mm以内に縁があれば、そこに合う"""
+    s = show(w, HIGH1)
+    before, u = edges(s, HIGH1), s.position(HIGH1)
+    ppm = abs(w.frame.strip.transform().m11())
+    start = at(w, u, 14)
+    drag(w.frame.strip.viewport(), start, start + QPoint(round(0.35 * ppm), 0), SHIFT)
+    settle(w)
+    assert s.position(HIGH1) == pytest.approx(u + 0.35, abs=0.08) and edges(s, HIGH1) == pytest.approx(before, abs=0.05)
+
+
+def test_drag_edges(w):
+    s = show(w, HIGH1)
+    view, before = w.frame.strip.viewport(), edges(s, HIGH1)
+    ppm = abs(w.frame.strip.transform().m11())
+    p = at(w, before[1], 14)
+    drag(view, p + QPoint(3, 0), p + QPoint(3 + round(ppm), 0))  # つかんだ所のずれは、移動に含めない
+    right = round(ppm) / ppm
+    assert edges(s, HIGH1) - before == pytest.approx([0, right, 0, 0], abs=0.02)
+    q = at(w, 1.0, before[2])
+    drag(view, q, q + QPoint(0, -round(0.5 * ppm)))
+    assert edges(s, HIGH1) - before == pytest.approx([0, right, -round(0.5 * ppm) / ppm, 0], abs=0.02)
+    p = at(w, before[1] + right, 14)
+    drag(view, p, p + QPoint(round(9 * ppm), 0))  # 検出した位置から3mmまで
+    assert edges(s, HIGH1)[1] - before[1] == pytest.approx(3.0)
+    for _ in range(3):
+        w.undo_action.trigger()
+    assert edges(s, HIGH1) == pytest.approx(before) and not s.can_undo
+
+
+def test_no_position_beyond_the_end(w):
+    s = show(w, HIGH1)
+    for _ in range(12):
+        key(w.frame.frames.list, RIGHT)
+    settle(w)
+    assert s.position(HIGH1) == pytest.approx(s.candidates(HIGH1)[-1], abs=0.01)
+    assert w.statusBar().currentMessage() == "この先に、動かせる位置はありません。"
+
+
+# ---------------------------------------------------------------- 向きと、フォルダ全体の設定
+
+
+def test_turned_frame_and_same_direction(w):
+    s = w.controller.session
+    assert [s.turns(n) for n in NAMES] == [0, 0, 2, 0, 0, 0, 0, 0]
+    show(w, HIGH1)
+    w.frame.side.turn[0].click()
+    w.frame.side.rest.click()
+    assert [s.turns(n) for n in NAMES] == [1, 1, 3, 1, 1, 1, 1, 1] and "7コマ" in w.statusBar().currentMessage()
+    w.undo_action.trigger()
+    w.undo_action.trigger()
+    assert [s.turns(n) for n in NAMES] == [0, 0, 2, 0, 0, 0, 0, 0]
+
+
+def test_rotate_selection_in_grid(w):
+    s, grid = w.controller.session, w.grid.grid
+    w.grid.turn[2].click()
+    assert "選んでください" in w.statusBar().currentMessage() and not s.can_undo
+    for i, held in ((0, gui_kit.NONE), (2, SHIFT)):
+        QTest.mouseClick(grid.viewport(), gui_kit.LEFT, held, grid.visualItemRect(grid.item(i)).center())
+    assert w.grid.selected() == NAMES[:3] and "3コマを選択中" in w.grid._selected.text()
+    shortcuts = {x.key().toString(): x for x in w.findChildren(QShortcut)}
+    shortcuts["F"].activated.emit()
+    assert [s.turns(n) for n in NAMES] == [2, 2, 0, 0, 0, 0, 0, 0] and w.grid.selected() == NAMES[:3]
+    shortcuts["R"].activated.emit()
+    assert s.turns(HIGH1) == 1
+    shortcuts["Shift+R"].activated.emit()
+    assert s.turns(HIGH1) == 2
+    key(grid, ENTER)
+    assert w.pages.currentWidget() is w.frame and w.controller.current == TURNED
+
+
+def test_rotation_does_not_draw_again(w, monkeypatch):
+    show(w, HIGH1)
+    wait(lambda: all(w.controller.pictures._thumb_current(n) for n in NAMES))
+    wait(lambda: not w.controller.pictures._back_busy)
+    monkeypatch.setattr(pictures, "render_preview", None)
+    wide = shape(w, HIGH1)
+    image = w.controller.pictures.preview(HIGH1).toImage()
+    w.controller.set_mirror(True)
+    assert w.controller.pictures.preview(HIGH1).toImage() == image.flipped(Qt.Orientation.Horizontal)
+    w.controller.rotate([HIGH1], 1)
+    assert shape(w, HIGH1) == wide[::-1]
+
+
+def test_roll_settings(opener, workers, folder, tmp_path):
+    other = Path(shutil.copytree(folder, tmp_path / "ロール2"))
+    w = opener(folder)
+    show(w, HIGH1)
+    plain = shape(w, HIGH1)
+    w.show_page(0)
+    w.grid.perforation.click()
+    assert w.frame.side.perforation.isChecked() is False  # 見えていない画面は、開いたときに直す
+    w.show_page(1)
+    settle(w)
+    assert w.frame.side.perforation.isChecked() and shape(w, HIGH1)[1] > plain[1] * 1.3
+    wait(lambda: all(w.controller.pictures._thumb_current(n) for n in NAMES))
+    for n in (HIGH1, TURNED, HIGH4):
+        t = w.controller.pictures.thumb(n)
+        assert t.height() / t.width() == pytest.approx((C.ROW_GAP + 2 * C.EDGE) / 36.7, abs=0.02)
+    w.frame.side.mirror.click()
+    w.open_folder(other)
+    settle(w)
+    assert not w.grid.perforation.isChecked() and not w.grid.mirror.isChecked()
+    w.open_folder(folder)  # 切り替えるときに保存されている
+    settle(w)
+    assert w.grid.perforation.isChecked() and w.grid.mirror.isChecked()
+    show(w, HIGH1)
+    w.frame.side.perforation.click()
+    settle(w)
+    assert shape(w, HIGH1) == plain
+
+
+# ---------------------------------------------------------------- 明るさ、キー
+
+
+def test_tone_slider(w):
+    s = show(w, HIGH1)
+    slider, image = w.frame.side.sliders["gamma"], w.controller.pictures.preview(HIGH1).toImage()
+    assert "自動" in w.frame.side._values["gamma"].text()
+    handle, y = 7 + round((slider.value() - 60) / 180 * (slider.width() - 14)), slider.height() // 2
+    drag(slider, QPoint(handle, y), QPoint(slider.width() - 40, y))
+    settle(w)
+    gamma = s.settings(HIGH1).tone.gamma
+    assert gamma > 1.9 and w.frame.side._values["gamma"].text() == f"{gamma:.2f}"
+    assert w.controller.pictures.preview(HIGH1).toImage() != image
+    assert w.focusWidget() is w.frame.frames.list  # 離したら、一覧に戻る
+    w.undo_action.trigger()  # 1回のドラッグは1手
+    settle(w)
+    assert s.settings(HIGH1).tone.gamma is None and not s.can_undo
+    assert w.controller.pictures.preview(HIGH1).toImage() == image
+    QTest.mouseClick(slider, gui_kit.LEFT, gui_kit.NONE, QPoint(slider.width() - 5, y))  # つまみ以外を押しても同じ
+    assert s.settings(HIGH1).tone.gamma is not None and w.focusWidget() is w.frame.frames.list
+    w.undo_action.trigger()
+    w.controller.set_tone(None, black=0.1)
+    w.frame.side.tone_all.click()
+    assert all(s.settings(n).tone.black == 0.1 for n in NAMES)
+    w.frame.side.tone_auto.click()
+    assert s.settings(HIGH1).tone.black == 0 and s.settings(HIGH2).tone.black == 0.1
+
+
+def test_keys_on_slider_do_not_move_frame(w):
+    s = show(w, HIGH1)
+    slider, before = w.frame.side.sliders["black"], edges(s, HIGH1)
+    slider.setFocus()
+    key(slider, RIGHT)
+    key(slider, RIGHT)
+    assert slider.value() == 2 and s.settings(HIGH1).tone.black == 0.02 and edges(s, HIGH1) == pytest.approx(before)
+    key(slider, ENTER)
+    assert not s.settings(HIGH1).approved
+
+
+def test_undo_moves_to_the_frame(w):
+    s = show(w, HIGH1)
+    w.frame.side.exclude.click()
+    assert s.category(HIGH1) is Category.EXCLUDED and w.frame.text.text() == "このコマは書き出しません。"
+    show(w, HIGH4)
+    w.undo_action.trigger()
+    assert w.controller.current == HIGH1 and not s.settings(HIGH1).exclude
+    w.redo_action.trigger()
+    assert s.settings(HIGH1).exclude
+
+
+def test_filter_keeps_the_open_frame(w):
+    show(w, HIGH1)
+    box = w.frame.frames
+    box.filter.activated.emit(FILTERS.index(Category.AUTO))
+    assert names_in(box.list) == [HIGH1, TURNED, HIGH2, HIGH3, HIGH4]
+    w.controller.move_edge("L", 0.3, object())
+    assert names_in(box.list)[0] == HIGH1  # 絞り込みに合わなくなっても、ほかへ移るまで残す
+    key(box.list, DOWN)
+    pause(0)
+    assert w.controller.current == TURNED and names_in(box.list) == [TURNED, HIGH2, HIGH3, HIGH4]
+    w.open_frame(WEAK1)
+    assert box.filter.currentIndex() == 0
+
+
+# ---------------------------------------------------------------- 送り穴が見つからない、読めない
+
+
+def test_quad(w):
+    s = show(w, NOHOLE)
+    wait(lambda: w.controller.pictures.photo(NOHOLE) is not None)
+    page = w.frame
+    assert page.quad.isVisible() and not page.strip.isVisible() and not page.before.isVisible()
+    assert page.side.sliders["gamma"].value() == 100 and page.side._values["gamma"].text() == "自動 "
+    assert strings.NO_BOX in page.badge.text() and "四隅に丸を合わせて" in page.text.text() and not page.approve.isEnabled()
+    p = [q.toPoint() for q in page.quad.corners()]
+    drag(page.quad, p[0], p[0] + QPoint(30, 20))
+    assert page.approve.isEnabled() and s.settings(NOHOLE).quad_px[0] != s.settings(NOHOLE).quad_px[3]
+    drag(page.quad, p[1], p[3] + QPoint(-30, 5))
+    assert not page.approve.isEnabled() and "ねじれている" in page.text.text()
+    w.undo_action.trigger()
+    page.approve.click()
+    assert s.category(NOHOLE) is Category.APPROVED
+    wait(lambda: w.controller.pictures._thumb_current(NOHOLE))
+    show(w, HIGH1)
+    assert page.strip.isVisible() and not page.quad.isVisible() and page.before.isVisible()
+
+
+def test_unreadable_photo(opener, workers, folder):
+    (folder / HIGH2).write_bytes(b"broken")
+    workers.analyses = workers.analyses | {HIGH2: pipeline.analyze(folder / HIGH2)}
+    w = opener(folder)
+    show(w, HIGH2)
+    assert "ファイルが壊れていないか" in w.frame.text.text() and not w.frame.approve.isEnabled()
+    assert w.controller.pictures.thumb(HIGH2) is None and w.controller.pictures.preview(HIGH2) is None
+
+
+# ---------------------------------------------------------------- 古い結果
+
+
+class Gate:
+    """画像の計算を、開けるまで止めておく"""
+
+    def __init__(self, monkeypatch):
+        self.open, self.waiting = threading.Event(), 0
+        real = pictures.render_preview
+
+        def f(*a):
+            self.waiting += 1
+            self.open.wait(20)
+            return real(*a)
+
+        monkeypatch.setattr(pictures, "render_preview", f)
+
+
+def test_old_pictures_do_not_remain(w, monkeypatch):
+    show(w, HIGH1)
+    p = w.controller.pictures
+    gate = Gate(monkeypatch)
+    w.controller.set_tone(None, gamma=2.0)
+    wait(lambda: gate.waiting)
+    w.controller.set_perforation(True)  # 計算している間に、切り出す範囲を変える
+    w.controller.set_tone(None, gamma=0.7)
+    gate.open.set()
+    settle(w)
+    wait(lambda: all(p._thumb_current(n) for n in NAMES))
+    last = p.preview(HIGH1).toImage()
+    assert last.height() / last.width() > 0.9
+    p._previews.clear()  # 今の状態から描き直したものと同じ
+    p.refresh()
+    settle(w)
+    assert p.preview(HIGH1).toImage() == last
+
+
+def test_results_of_another_folder_are_dropped(opener, folder, tmp_path, monkeypatch):
+    other = tmp_path / "ロール2"
+    other.mkdir()
+    for a, b in ((HIGH1, HIGH4), (HIGH4, HIGH1), (HIGH2, HIGH2), (HIGH3, HIGH3)):  # 同じ名前で、中身の違う写真
+        shutil.copy(folder / b, other / a)
+    w = opener(folder)
+    c = w.controller
+    gate = Gate(monkeypatch)
+    w.open_frame(HIGH1)
+    wait(lambda: gate.waiting)
+    c._workers.analyses = {n: pipeline.analyze(other / n) for n in (HIGH1, HIGH2, HIGH3, HIGH4)}
+    w.open_folder(other)
+    assert c.current is None and c.pictures.thumb(HIGH1) is None and w.pages.currentWidget() is w.grid
+    gate.open.set()
+    settle(w)
+    show(w, HIGH1)
+    seen = c.pictures.strip(HIGH1).rgb
+    row = seen[seen.shape[0] // 2, ::40, 0].astype(int)
+    assert np.ptp(row[len(row) // 3:len(row) // 2]) < 60 and c.session.names == [HIGH1, HIGH2, HIGH3, HIGH4]
+    assert c.session.analysis(HIGH1).path.parent == other and load_rgb(other / HIGH1).shape == (1300, 1920, 3)
+
+
+# ---------------------------------------------------------------- 設定の保存
+
+
+def test_settings_are_saved(opener, folder):
+    w = opener(folder)
+    show(w, HIGH1)
+    w.controller._save_timer.setInterval(30)
+    w.controller.rotate([HIGH1], 1)
+    wait((folder / SIDECAR).exists)
+    assert json.loads((folder / SIDECAR).read_text("utf8"))["frames"][HIGH1]["quarter_turns"] == 1
+    w.controller.set_mirror(True)
+    w.close()
+    assert not w.isVisible() and json.loads((folder / SIDECAR).read_text("utf8"))["roll_settings"]["mirror"] is True
+    assert Memory().geometry is not None
+
+
+@pytest.mark.parametrize("text, words, closable", [("{壊れている", "元のファイルは", True),
+                                                   ('{"schema_version": 99, "app": "filmscan135"}', "変更は保存されません", False)])
+def test_unreadable_settings_are_kept(opener, folder, text, words, closable):
+    (folder / SIDECAR).write_text(text, "utf8")
+    w = opener(folder)
+    show(w, HIGH1)
+    assert w.notice.isVisible() and words in w.notice_text.text() and w.notice_close.isVisible() == closable
+    w.controller.rotate([HIGH1], 1)
+    assert w.controller.save() is None
+    assert text in [p.read_text("utf8") for p in folder.glob(f"{SIDECAR}*")]
+    w.notice_close.click()
+    assert w.notice.isVisible() != closable
+
+
+def test_close_when_settings_cannot_be_saved(opener, folder, answers, monkeypatch):
+    w = opener(folder)
+    w.controller.rotate([HIGH1], 1)
+
+    def fail():
+        raise SettingsSaveError("書けない")
+
+    monkeypatch.setattr(w.controller.session, "save", fail)
+    w.controller._autosave()
+    assert "設定を保存できませんでした" in w.statusBar().currentMessage()
+    answers.replies = [False, True]
+    w.close()
+    assert w.isVisible() and "失われます" in answers.asked[0]
+    w.close()
+    assert not w.isVisible()
+
+
+# ---------------------------------------------------------------- 書き出し
+
+
+def dialog(w):
+    d = w.export_dialog()
+    d.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    d.show()
+    return d
+
+
+def test_export(w, folder):
+    s = show(w, HIGH2)
+    w.controller.move_edge("L", 0.3, object())
+    d = dialog(w)
+    assert d.title.text() == "5コマを書き出します" and "2コマ" in d.warning.text() and d.include.currentIndex() == 0
+    assert "手動調整 1コマ" in d.contains.text() and "枠を決められないコマが 1コマ" in d.missing.text()
+    d.include.setCurrentIndex(1)
+    assert d.title.text() == "7コマを書き出します"
+    d.include.setCurrentIndex(0)
+    key(d, ENTER)  # 「書き出す」と同じ
+    assert w.controller.exporting
+    wait(lambda: not w.controller.exporting)
+    assert d.result_title.text() == "5コマを書き出しました" and not d.retry.isVisible() and d.open_folder.isEnabled()
+    assert d.result_text.text() == "保存先: …\\ロール1\\positive" and d.result_text.toolTip() == str(folder / "positive")
+    names = [f"{Path(n).stem}_positive.jpg" for n in (HIGH1, TURNED, HIGH2, HIGH3, HIGH4)]
+    assert sorted(p.name for p in (folder / "positive").iterdir()) == names
+    key(d, ENTER)
+    assert not d.isVisible()
+    d = dialog(w)
+    d.review.click()  # 要確認のコマを見る
+    assert not d.isVisible() and w.controller.filter is Category.REVIEW and s.category(w.controller.current) is Category.REVIEW
+
+
+def test_exported_file_matches_the_screen(w, folder):
+    """切り出す範囲、向き、明るさが、見えていた仕上がりと同じ"""
+    c = w.controller
+    show(w, TURNED)
+    c.set_perforation(True)
+    c.set_mirror(True)
+    c.rotate([TURNED], 1)
+    c.move_edge("L", 0.4, object())
+    c.set_tone(None, gamma=1.3, black=0.1)
+    settle(w)
+    seen = c.pictures.preview(TURNED).toImage().convertToFormat(QImage.Format.Format_Grayscale8)
+    seen = np.frombuffer(seen.constBits(), np.uint8).reshape(seen.height(), seen.bytesPerLine())[:, :seen.width()].astype(float)
+    d = dialog(w)
+    d.go.click()
+    wait(lambda: not c.exporting)
+    d.close_button.click()
+    saved = load_rgb(folder / "positive" / "IMG_3_positive.jpg")[..., 0]
+    assert saved.shape[0] / saved.shape[1] == pytest.approx(seen.shape[0] / seen.shape[1], abs=0.01) and saved.shape[0] > saved.shape[1]
+    small = cv2.resize(saved, seen.shape[::-1], interpolation=cv2.INTER_AREA)
+    assert np.abs(small - seen).mean() < 3
+    assert np.abs(small[:, ::-1] - seen).mean() > 6 and np.abs(small[::-1] - seen).mean() > 6  # 向きが違えば、はっきり違う
+
+
+def test_export_waits_for_decisions(w, monkeypatch):
+    s = show(w, HIGH1)
+    gate, real = threading.Event(), roll_session.decide
+    monkeypatch.setattr(roll_session, "decide", lambda *a: (gate.wait(20), real(*a))[1])
+    w.controller.move(s.position(HIGH1) + 2.0)
+    d = dialog(w)
+    assert not d.go.isEnabled() and "待っています" in d.title.text()
+    gate.set()
+    settle(w)
+    assert d.go.isEnabled() and "コマを書き出します" in d.title.text()
+    d.reject()
+
+
+def test_stop_export(w, workers, folder, answers):
+    d, gate = dialog(w), threading.Event()
+    workers.before_export = lambda name: name == TURNED and gate.wait(20)
+    d.go.click()
+    wait(lambda: d._count == 1)
+    assert d.progress_text.text() == "書き出しています 1 / 5"
+    answers.replies = [False, True]
+    d.reject()
+    assert d.isVisible() and w.controller.exporting and d.stop.isEnabled()
+    d.reject()
+    gate.set()
+    wait(lambda: not w.controller.exporting)
+    assert d.isVisible() and "中止したので、書き出していないコマ: 4コマ" in d.result_text.text()
+    assert [p.name for p in (folder / "positive").iterdir()] == ["IMG_1_positive.jpg"]
+    d.reject()
+    assert not d.isVisible()
+
+
+def test_retry_failed_export(w, folder):
+    photo = folder / HIGH3
+    hidden = photo.rename(folder / "よけておく.bin")
+    d = dialog(w)
+    d.go.click()
+    wait(lambda: not w.controller.exporting)
+    assert "書き出せなかったコマ: 1コマ" in d.result_text.text() and "画像を読み込めませんでした: IMG_7" in d.result_text.text()
+    hidden.rename(photo)
+    d.retry.click()
+    wait(lambda: not w.controller.exporting)
+    assert d.result_title.text() == "5コマを書き出しました" and not d.retry.isVisible()
+    d.close_button.click()
+
+
+def test_contact_sheet(w, workers, folder):
+    s, d = w.controller.session, dialog(w)
+    assert not d.contact_sheet.isChecked() and not s.roll_settings.contact_sheet
+    d.contact_sheet.click()
+    assert s.roll_settings.contact_sheet
+    made, photo = folder / "positive" / "ロール1_コンタクトシート.jpg", folder / HIGH3
+    hidden = photo.rename(folder / "よけておく.bin")
+    texts, show_progress = [], d._show_progress
+    d._show_progress = lambda: (show_progress(), texts.append(d.progress_text.text()))
+    d.go.click()
+    wait(lambda: not w.controller.exporting)
+    assert texts[-2:] == ["書き出しています 4 / 5", "コンタクトシートを作っています…"]
+    assert f"コンタクトシート: {made.name}" in d.result_text.text() and d.retry.isVisible()
+    four = load_rgb(made).shape
+    hidden.rename(photo)
+    d.retry.click()
+    wait(lambda: not w.controller.exporting)
+    assert d.result_title.text() == "5コマを書き出しました" and not d.retry.isVisible()
+    assert load_rgb(made).shape[1] > four[1] and len(list(made.parent.iterdir())) == 6  # 前のものを置き換える
+    d.close_button.click()
+    assert dialog(w).contact_sheet.isChecked()
+
+
+def test_contact_sheet_cannot_be_made(w, folder):
+    """コマの結果は残り、コンタクトシートだけをやり直せる"""
+    w.controller.set_output(contact_sheet=True, on_conflict="overwrite")
+    made = folder / "positive" / "ロール1_コンタクトシート.jpg"
+    made.mkdir(parents=True)
+    d = dialog(w)
+    d.go.click()
+    wait(lambda: not w.controller.exporting)
+    assert d.result_title.text() == "5コマを書き出しました" and d.retry.isVisible()
+    assert "コンタクトシートを作れませんでした: 書き出し先に保存できませんでした" in d.result_text.text()
+    made.rmdir()
+    d.retry.click()
+    wait(lambda: not w.controller.exporting)
+    assert d.result_title.text() == "5コマを書き出しました" and made.is_file() and not d.retry.isVisible()
+    d.close_button.click()
+
+
+def test_no_contact_sheet_after_stopping(w, workers, folder, answers):
+    w.controller.set_output(contact_sheet=True)
+    d, gate = dialog(w), threading.Event()
+    workers.before_export = lambda name: name == TURNED and gate.wait(20)
+    d.go.click()
+    wait(lambda: d._count == 1)
+    d.stop.click()
+    gate.set()
+    wait(lambda: not w.controller.exporting)
+    assert "コンタクトシートは作っていません" in d.result_text.text()
+    assert [p.name for p in (folder / "positive").iterdir()] == ["IMG_1_positive.jpg"]
+    d.close_button.click()
+
+
+def test_output_settings(w, folder, tmp_path, answers):
+    s, d = w.controller.session, dialog(w)
+    d.set_folder(folder)
+    assert "写真のフォルダそのもの" in answers.told[0] and s.roll_settings.output_dir is None
+    d.set_folder(tmp_path / "別")
+    d.format.setCurrentIndex(1)
+    d.format.activated.emit(1)
+    d.conflict.setCurrentIndex(2)
+    d.conflict.activated.emit(2)
+    r = s.roll_settings
+    assert (r.output_dir, r.output_format, r.on_conflict) == (tmp_path / "別", "tiff", "skip") and d.where.text().endswith("別")
+    d.reject()
+
+
+# ---------------------------------------------------------------- 表示、起動
+
+
+@pytest.mark.parametrize("size", [(1200, 720), (1440, 900), (2560, 1080)])
+def test_texts_fit(opener, folder, size):
+    w = opener(folder, size=size)
+
+    def cut(root):
+        found = []
+        for x in root.findChildren(QLabel) + root.findChildren(QPushButton) + root.findChildren(QCheckBox):
+            if x.isVisible():
+                need = x.heightForWidth(x.width()) if isinstance(x, QLabel) and x.wordWrap() else 0
+                if x.width() < x.sizeHint().width() and not need or need > x.height():
+                    found.append(x.text())
+        return found
+
+    assert w.size().toTuple() == size and not cut(w)
+    for name in (WEAK1, NOHOLE, HIGH1):
+        show(w, name)
+        pause(30)
+        assert not cut(w)
+    s = w.controller.session
+    s.roll_settings.include_perforation or w.controller.set_perforation(True)
+    pause(30)
+    assert not cut(w) and w.frame.images.orientation() == (Qt.Orientation.Horizontal if size[0] > 2000 else Qt.Orientation.Vertical)
+    d = dialog(w)
+    pause(30)
+    assert not cut(d)
+    d.reject()
+
+
+def test_every_reason_has_words():
+    reasons = {v for k, v in vars(pipeline).items() if k.isupper() and isinstance(v, str)}
+    assert reasons == set(strings.REASONS)
+
+
+def test_missing_library_is_reported(local_data):
+    code = ("import sys; sys.modules['PySide6'] = None\n"
+            "import filmscan135.__main__ as m\n"
+            "m._tell = print\n"
+            "sys.exit(m.main())")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, env=os.environ | {"PYTHONIOENCODING": "utf-8"}, timeout=60)
+    assert done.returncode == 1 and "必要なライブラリを読み込めませんでした" in done.stdout.decode("utf-8")
+    assert "ライブラリを読み込めない" in (local_data / "logs" / "filmscan135.log").read_text("utf-8")

@@ -10,21 +10,23 @@ import logging
 import multiprocessing
 import os
 import signal
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
 
 import cv2
+import numpy as np
 
 from ..core.exceptions import FilmScanError, WorkerError
 from ..core.models import Confidence, FrameAnalysis, FrameBox, FrameDecision, FrameSettings, RollSettings, ToneSettings
 from ..imaging import pipeline
+from ..imaging.contact_sheet import draw, thumbnail
 from ..imaging.render import auto_turns, finish, render_export, render_quad
-from ..imaging.saver import EXTENSIONS, destination, save
+from ..imaging.saver import EXTENSIONS, destination, save, save_sheet
 
 log = logging.getLogger(__name__)
 
@@ -64,6 +66,13 @@ def _start(flag) -> None:
     _stop = flag
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl+C は親だけが受け、処理中のファイルを片付けてから終わる
     cv2.setNumThreads(1)
+    Thread(target=_follow_parent, daemon=True).start()
+
+
+def _follow_parent() -> None:
+    """アプリが強制終了されたら、子プロセスも終わる。残ると、結果を渡せないままメモリを使い続ける"""
+    multiprocessing.parent_process().join()
+    os._exit(1)
 
 
 def _analyze(path: Path) -> FrameAnalysis | None:
@@ -76,16 +85,19 @@ def _export(task: tuple[ExportJob, RollSettings]) -> ExportResult | None:
         return None
     try:
         a = job.analysis
-        if destination(job.dst, r.on_conflict) is None:  # 描く前に分かるので、時間をかけない
+        skip = destination(job.dst, r.on_conflict) is None
+        if skip and not r.contact_sheet:  # 描く前に分かるので、時間をかけない
             return ExportResult(a.frame_id, ExportStatus.SKIPPED)
         if job.box is not None:
             img = render_export(a.path, a, job.box, job.tone, r.include_perforation)
         else:
             img = render_quad(a.path, job.quad_px, job.tone)
-        path = save(finish(img, r.mirror, job.turns), a.path, job.dst, r, _stop.is_set)
-        if path is None:
-            return None if _stop.is_set() else ExportResult(a.frame_id, ExportStatus.SKIPPED)
-        return ExportResult(a.frame_id, ExportStatus.SAVED, path)
+        img = finish(img, r.mirror, job.turns)
+        path = None if skip else save(img, a.path, job.dst, r, _stop.is_set)
+        if path is None and _stop.is_set():
+            return None
+        return ExportResult(a.frame_id, ExportStatus.SAVED if path else ExportStatus.SKIPPED, path,
+                            small=thumbnail(img) if r.contact_sheet else None)
     except FilmScanError as ex:
         return ExportResult(job.analysis.frame_id, ExportStatus.FAILED, error=ex.user_message, detail=str(ex))
     except Exception as ex:  # 1枚の失敗で、ほかのコマの書き出しを止めない
@@ -103,13 +115,14 @@ class ExportStatus(str, Enum):
     CANCELLED = "cancelled"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class ExportResult:
     frame_id: str
     status: ExportStatus
     path: Path | None = None
     error: str | None = None  # 画面に出す文言
     detail: str | None = None  # ログに残す理由
+    small: np.ndarray | None = None  # コンタクトシートに載せる画像。作るときだけ入る
 
 
 @dataclass(frozen=True, eq=False)
@@ -199,6 +212,49 @@ def plan_export(folder: Path, photos: Sequence[Path], frames: Sequence[Frame], r
         plan.jobs.append(ExportJob(replace(f.analysis, strip=None), f.decision.box, s.quad_px, s.tone, f.turns,
                                    out / names[name]))
     return plan
+
+
+# ---------------------------------------------------------------- コンタクトシート
+
+
+class ContactSheet:
+    """書き出したコマを1枚に並べた画像。
+
+    載せるのは、書き出したコマと、同じ名前のファイルがあるので書き出さなかったコマ。失敗したコマを
+    もう一度書き出すときに同じものを使えば、全部のコマで作り直す
+    """
+
+    def __init__(self, folder: Path, jobs: Sequence[ExportJob], r: RollSettings):
+        name = Path(folder).resolve().name
+        self.path: Path | None = None  # 保存した場所
+        self.error: str | None = None  # 作れなかったときの、画面に出す文言
+        self._title = name
+        self._dst = output_folder(folder, r) / (f"{name}_コンタクトシート.jpg" if name else "コンタクトシート.jpg")
+        self._names = {j.analysis.frame_id: j.dst.stem.removesuffix("_positive") for j in jobs}  # 並べる順
+        self._r = r
+        self._small: dict[str, np.ndarray] = {}
+
+    def collect(self, results: Iterable[ExportResult], cancel: Event | None = None) -> Iterator[ExportResult]:
+        """書き出しの結果をそのまま返しながら画像をため、最後に保存する。中止したら作らない"""
+        for x in results:
+            if x.small is not None:
+                self._small[x.frame_id] = x.small
+            yield x
+        if self._small and not (cancel is not None and cancel.is_set()):
+            self._save()
+
+    def _save(self) -> None:
+        """「書き出さない」の設定でも、番号を付けて作る。前のものとは、載っているコマが違うことがあるため"""
+        self.error = None
+        dst, on_conflict = self._dst, "overwrite" if self._r.on_conflict == "overwrite" else "suffix"
+        if self.path is not None:
+            dst, on_conflict = self.path, "overwrite"  # 自分が作ったものを置き換える
+        try:
+            img = draw(self._title, [(text, self._small[n]) for n, text in self._names.items() if n in self._small])
+            self.path = save_sheet(img, dst, on_conflict, self._r.jpeg_quality)
+        except Exception as ex:  # コマの書き出しは済んでいるので、その結果を失わないようにする
+            log.error("コンタクトシートを作れない: %s: %s", type(ex).__name__, ex)
+            self.error = ex.user_message if isinstance(ex, FilmScanError) else FilmScanError.user_message
 
 
 # ---------------------------------------------------------------- 子プロセスの管理

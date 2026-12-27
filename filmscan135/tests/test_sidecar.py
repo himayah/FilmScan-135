@@ -19,7 +19,7 @@ ITEMS = {
     "いろいろ.png": Item(FrameSettings(edge_offset_mm={"L": -0.25, "T": 3.0}, quad_px=QUAD, quarter_turns=3, exclude=True,
                                   tone=ToneSettings(1.2, -0.2, 0.6))),
 }
-ROLL = RollSettings(True, True, Path("D:/出力"), "tiff", 80, 8, "skip")
+ROLL = RollSettings(True, True, Path("D:/出力"), "tiff", 80, 8, "skip", True)
 
 
 @pytest.fixture

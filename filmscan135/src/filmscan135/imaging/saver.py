@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import struct
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -97,18 +98,32 @@ def save(img: np.ndarray, src: Path, dst: Path, r: RollSettings, cancelled=lambd
             exif.get_ifd(_EXIF_IFD)[_DATE_TAKEN] = taken
     common = dict(icc_profile=gray_profile(), exif=exif)
     x = np.clip(img, 0, 1)
+
+    def write(part: Path) -> None:
+        if r.output_format == "jpeg":
+            Image.fromarray((x * 255 + 0.5).astype(np.uint8)).save(part, "JPEG", quality=r.jpeg_quality, **common)
+        else:
+            kind, top = (np.uint16, 65535) if r.tiff_bit_depth == 16 else (np.uint8, 255)
+            Image.fromarray((x * top + 0.5).astype(kind)).save(part, "TIFF", compression="tiff_adobe_deflate", **common)
+
+    return _replace(dst, r.on_conflict, write, cancelled)
+
+
+def save_sheet(img: np.ndarray, dst: Path, on_conflict: str, quality: int) -> Path | None:
+    """8bitのコンタクトシートを、JPEGで保存する"""
+    return _replace(dst, on_conflict, lambda part: Image.fromarray(img).save(part, "JPEG", quality=quality,
+                                                                            icc_profile=gray_profile()))
+
+
+def _replace(dst: Path, on_conflict: str, write: Callable[[Path], None], cancelled=lambda: False) -> Path | None:
     try:
         dst.parent.mkdir(parents=True, exist_ok=True)
-        target = destination(dst, r.on_conflict)
+        target = destination(dst, on_conflict)
         if target is None:
             return None
         part = target.with_name(target.name + ".part")
         try:
-            if r.output_format == "jpeg":
-                Image.fromarray((x * 255 + 0.5).astype(np.uint8)).save(part, "JPEG", quality=r.jpeg_quality, **common)
-            else:
-                kind, top = (np.uint16, 65535) if r.tiff_bit_depth == 16 else (np.uint8, 255)
-                Image.fromarray((x * top + 0.5).astype(kind)).save(part, "TIFF", compression="tiff_adobe_deflate", **common)
+            write(part)
             if cancelled():
                 return None
             os.replace(part, target)

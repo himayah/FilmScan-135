@@ -18,6 +18,7 @@ from filmscan135.imaging.pipeline import analyze, decide
 from filmscan135.imaging.render import (
     auto_turns,
     finish,
+    load_linear,
     make_display_strip,
     render_export,
     render_full,
@@ -44,7 +45,7 @@ class Shot:
         self.tone = tone.measure_tone(self.strip, self.box)
 
     def full(self, perforation=False, t=AUTO):
-        return render_full(self.path, self.a, self.box, self.tone, t, perforation)
+        return render_full(load_linear(self.path)[1], self.a, self.box, self.tone, t, perforation)
 
     def density(self, u, v):
         u, v = np.meshgrid(u, v)
@@ -133,7 +134,7 @@ def test_size_is_the_same_resolution_as_the_photo(flat):
 def test_bowed_edges_become_straight(bent):
     """弓なりを無視して切ると縁に未露光部が入り、使えば入らない"""
     def rim(box):  # 左右の端の、未露光部(像より明るいネガ=黒)の割合
-        x = render_full(bent.path, bent.a, box, bent.tone, AUTO, False)
+        x = render_full(load_linear(bent.path)[1], bent.a, box, bent.tone, AUTO, False)
         picture = np.median(x)
         return max((x[:, :3] < picture / 4).mean(), (x[:, -3:] < picture / 4).mean())
 

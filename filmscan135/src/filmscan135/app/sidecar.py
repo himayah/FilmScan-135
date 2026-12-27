@@ -179,7 +179,7 @@ def _different(x, default, names) -> dict:
 
 def _roll_json(r: RollSettings) -> dict:
     out = _different(r, RollSettings(), ("mirror", "include_perforation", "output_format", "jpeg_quality",
-                                         "tiff_bit_depth", "on_conflict"))
+                                         "tiff_bit_depth", "on_conflict", "contact_sheet"))
     if r.output_dir is not None:
         out["output_dir"] = str(r.output_dir)
     return out
@@ -226,6 +226,7 @@ def _parse_roll(x: dict) -> RollSettings:
         "jpeg_quality": lambda v, at: _whole(v, at, 1, 95),
         "tiff_bit_depth": lambda v, at: _choice(v, (8, 16), at),
         "on_conflict": lambda v, at: _choice(v, ON_CONFLICT, at),
+        "contact_sheet": _flag,
     }))
 
 

@@ -15,7 +15,7 @@ from pathlib import Path
 import cv2
 import pytest
 
-from filmscan135.core.models import FrameAnalysis, FrameSettings, RollValues
+from filmscan135.core.models import FrameAnalysis, FrameBox, FrameSettings, RollValues
 from filmscan135.imaging.pipeline import analyze, decide
 from filmscan135.imaging.roll import compute_roll
 
@@ -52,7 +52,7 @@ def manual_centers() -> dict[str, tuple[float, float]]:
     return json.loads((REFERENCE / "手動指定.json").read_text("utf8"))["center_px"]
 
 
-def _once(folder: Path, build):
+def once(folder: Path, build):
     """いくつかの組のうち、最初に来たものだけが build を行い、ほかは結果を待つ"""
     result, error = folder / "done.pickle", folder / "failed"
     try:
@@ -85,7 +85,7 @@ class Samples:
         self.work = root / "first"
         known = expected()  # 期待値のない写真(検証用に後から加えたフィルム)は読まない
         paths = sorted(p for p in sample_folder().rglob("*.HEIC") if p.stem in known)
-        done = _once(self.work, lambda: list(ex.map(_first, [(p, self.work) for p in paths])))
+        done = once(self.work, lambda: list(ex.map(_first, [(p, self.work) for p in paths])))
         self.frames: dict[str, FrameAnalysis] = {a.path.stem: a for a in done}  # strip は None
         self.rolls_of: dict[str, list[str]] = defaultdict(list)
         for a in done:
@@ -95,6 +95,10 @@ class Samples:
 
     def roll(self, stem: str) -> RollValues:
         return self.rolls[self.frames[stem].path.parent.name]
+
+    def manual_box(self, stem: str) -> FrameBox:
+        """人が確かめた中心で判定した枠"""
+        return _decide((self.work, stem, self.roll(stem), manual_centers()[stem])).box
 
     def decide_all(self, ex, centers=None, names=None):
         names = list(names or self.frames)

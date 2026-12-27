@@ -23,10 +23,14 @@ dev = ["pytest>=8", "pytest-xdist>=3"]
 [project.scripts]
 filmscan135-cli = "filmscan135.cli:main"
 
-# GUI の起動コマンド filmscan135 は M4 で登録する
+[project.gui-scripts]
+filmscan135 = "filmscan135.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"filmscan135.gui" = ["icons/*.svg"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

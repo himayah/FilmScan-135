@@ -107,7 +107,7 @@ def darkness(strip: np.ndarray, u0: float, u1: float, seen: tuple[float, float],
 
     centers = np.arange((u0 + u1 - C.FRAME_PITCH) / 2, (u0 + u1 + C.FRAME_PITCH) / 2 - C.CLEAR_STEP / 2, C.CLEAR_STEP)
     dark = np.full((2, len(centers)), np.nan)
-    space, room, bend = (round(w * _S) for w in (C.CLEAR_SPACE, C.CLEAR_ROOM, C.CLEAR_BOW))
+    space, room = (round(w * _S) for w in (C.CLEAR_SPACE, C.CLEAR_ROOM))
     span = round((C.CLEAR_NEAR + C.CLEAR_FAR) * _S)  # 間とみなす幅。測る所の両側に、同じだけ余白を置く
     for d, sign in zip(dark, (-1, 1)):
         edge = (centers + sign * width / 2 - u0) * _S

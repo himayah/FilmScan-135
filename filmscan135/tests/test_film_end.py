@@ -15,7 +15,7 @@ from filmscan135.imaging import pipeline as P
 from filmscan135.imaging.film_end import WHOLE, cover_film_ends
 from filmscan135.imaging.frame_finder import coarse, refine_lr
 from filmscan135.imaging.pipeline import analyze, decide
-from filmscan135.imaging.render import make_display_strip, render_export, render_full
+from filmscan135.imaging.render import load_linear, make_display_strip, render_export, render_full
 from filmscan135.imaging.tone import measure_tone
 
 HIGH, ESTIMATED, REVIEW = Confidence.HIGH, Confidence.ESTIMATED, Confidence.REVIEW
@@ -243,7 +243,8 @@ def test_light_beyond_the_end_does_not_change_the_tone(tmp_path):
     assert np.isfinite(strip.film[1])
     assert measure_tone(replace(strip, film=WHOLE), a.box0) != p  # 使えば変わる条件になっていること
     t = ToneSettings()
-    assert np.array_equal(render_export(path, a, a.box0, t, False), render_full(path, a, a.box0, p, t, False))
+    full = render_full(load_linear(path)[1], a, a.box0, p, t, False)
+    assert np.array_equal(render_export(path, a, a.box0, t, False), full)
 
 
 @pytest.mark.parametrize("angle", [0, 90, 180])

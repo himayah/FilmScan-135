@@ -111,7 +111,7 @@ def test_icc_profiles(tmp_path):
 
 
 def test_gray_with_icc(tmp_path):
-    """グレー画像のプロファイルは使わない。以前はエラーになった"""
+    """グレー画像のプロファイルは使わない。使うと、色の変換でエラーになる"""
     p = tmp_path / "g.jpg"
     Image.fromarray((RAMP16 >> 8).astype(np.uint8)).save(p, icc_profile=renamed_icc(b"ABCD"), quality=95)
     rgb, luma = load_image(p)

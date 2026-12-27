@@ -59,23 +59,18 @@ def _spread(x: np.ndarray, nx: int, ny: int) -> np.ndarray:
     return cv2.remap(x.astype(np.float32), i, j, cv2.INTER_LINEAR)
 
 
-def render_full(path: Path, a: FrameAnalysis, box: FrameBox, p: ToneParams, t: ToneSettings,
-                perforation: bool) -> np.ndarray:
-    """書き出し用のポジ。元画像と同じ解像度"""
-    return _render_full(load_linear(path)[1], a, box, p, t, perforation)
-
-
 def render_export(path: Path, a: FrameAnalysis, box: FrameBox, t: ToneSettings, perforation: bool) -> np.ndarray:
     """帯 → 階調の決定 → render_full を、元画像を1回だけ読んで行う。結果は別々に呼んだときと同じ"""
     lin = load_linear(path)[1]
     q = film_grid(a.map, a.u0, a.u1, V0, V1, C.STRIP_PPM)
     d = DisplayStrip(a.u0, a.u1, _ln_strip(lin, q), np.empty((0, 0, 3), np.uint8), a.film)  # ネガの表示は要らない
     del q
-    return _render_full(lin, a, box, measure_tone(d, box), t, perforation)
+    return render_full(lin, a, box, measure_tone(d, box), t, perforation)
 
 
-def _render_full(lin: np.ndarray, a: FrameAnalysis, box: FrameBox, p: ToneParams, t: ToneSettings,
-                 perforation: bool) -> np.ndarray:
+def render_full(lin: np.ndarray, a: FrameAnalysis, box: FrameBox, p: ToneParams, t: ToneSettings,
+                perforation: bool) -> np.ndarray:
+    """書き出し用のポジ。元画像と同じ解像度。lin は元画像の線形輝度"""
     nx, ny, u, v = _output(box, a.lattice.px_per_mm, perforation)
     q = film_to_px(a.map, np.stack([u.ravel(), v.ravel()], 1)).reshape(*u.shape, 2)
     x, y = _spread(q[..., 0], nx, ny), _spread(q[..., 1], nx, ny)
@@ -97,6 +92,29 @@ def render_preview(d: DisplayStrip, box: FrameBox, p: ToneParams, t: ToneSetting
     out = apply_tone((_spread(base_level(p, u, v), nx, ny) - x) / LN10, p, t, perforation)
     out[x < C.OUTSIDE_BELOW] = 0
     return cv2.resize(out, (nx // k, ny // k), interpolation=cv2.INTER_AREA)
+
+
+def rough_positive(a: FrameAnalysis, long_side: int) -> np.ndarray | None:
+    """解析が終わるまでの間に見せる、仮のポジ。検出用の帯から作るので速いが、階調は仕上がりと違う。帯か枠がなければ None"""
+    if a.strip is None or a.box0 is None:
+        return None
+    b = a.box0
+    x0, x1 = (int(round((e.pos - a.u0) * C.STRIP_PPM)) for e in (b.left, b.right))
+    y0, y1 = (int(round((e.pos - V0) * C.STRIP_PPM)) for e in (b.top, b.bottom))
+    x = a.strip[max(y0, 0):y1, max(x0, 0):x1].astype(np.float32)
+    if not x.size:
+        return None
+    k = long_side / x.shape[1]
+    x = cv2.resize(x, (long_side, max(1, round(x.shape[0] * k))), interpolation=cv2.INTER_AREA)
+    dark, light = np.percentile(x, (1, 99))
+    return np.clip((light - x) / max(light - dark, 0.1), 0, 1)
+
+
+def outside_photo(a: FrameAnalysis, box: FrameBox, perforation: bool) -> bool:
+    """切り出す範囲の一部が、写真に写っていない(仕上がりでは黒になる)"""
+    u, v = frame_uv(box, 8, 8, 1, perforation)
+    q = film_to_px(a.map, np.stack([u.ravel(), v.ravel()], 1))
+    return bool((q < 0).any() or (q > np.array(a.size) - 1).any())
 
 
 # ---------------------------------------------------------------- 四隅の指定
