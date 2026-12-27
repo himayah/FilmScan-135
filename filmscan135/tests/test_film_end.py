@@ -77,6 +77,39 @@ def test_strip_without_an_end_is_not_touched():
     assert covered is s and film == WHOLE
 
 
+def at_border(side, distance, lit):
+    """切り口が写真の端のすぐ内側にあり、その外の透過光が lit だけ写っている"""
+    f = cut_film(side, distance)
+    end = f.ends[0 if side < 0 else 1]
+    return replace(f, u=(end - lit, 29.0) if side < 0 else (-29.0, end + lit))
+
+
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("lit", [0.075, 0.15, 0.275])
+@pytest.mark.parametrize("distance", [0.2, 0.35, 0.5])
+def test_short_light_at_the_border_of_the_photo(reference, side, lit, distance):
+    """写真の端で切れた透過光は、短くても切り口の外。見落とすと、切り口をコマの縁と間違える"""
+    f = at_border(side, distance, lit)
+    a = analysis(f)
+    near, far = a.film if side < 0 else a.film[::-1]
+    assert near == pytest.approx(f.ends[0 if side < 0 else 1], abs=0.05) and np.isinf(far)
+    d = decide(a, ROLL, FrameSettings())
+    assert d.confidence is REVIEW or lr_errors(d, f).max() < 0.2
+    strip, film = reference.film_ends(ln_strip(f), f.u[0], f.u)
+    assert film == pytest.approx(a.film)
+    np.testing.assert_allclose(strip, a.strip, atol=0.01)
+
+
+@pytest.mark.parametrize("where", ["端から離れている", "端に接しているが、ごく短い"])
+def test_short_light_is_not_an_end(where):
+    f = Film(light=LIGHT)
+    strip = ln_strip(f)
+    n = strip.shape[1]
+    strip[:, slice(n - 40, n - 30) if where == "端から離れている" else slice(n - 1, n)] = strip.max()
+    covered, film = cover_film_ends(strip, f.u[0], f.u)
+    assert film == WHOLE and covered is strip
+
+
 def test_light_must_be_brighter_than_the_base():
     """透過光と未露光部を区別できない写真では、何もしない"""
     f = cut_film(1, 0.8)

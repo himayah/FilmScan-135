@@ -38,6 +38,7 @@ WEAK_EDGES = "左右の縁がどちらも弱い(ほぼ未露光・かぶり等)"
 WEAK_BUT_CLEAR = "左右の縁が弱いので、コマの間の素抜けで位置を確かめた"
 INFER_CONFLICT = "推定した縁の位置が、コマ長と位相で食い違う"
 OWN_LINE = "ほかのコマから決めた縁と違う所に、縁らしい線がある"
+NEIGHBOR_CONFLICT = "隣のコマから決めた縁の位置が、コマ長とも位相とも合わない"
 NO_WIDTH = "ロールのコマ長を測れていないので、推定した縁を信じられない"
 SMALL_MARGIN = "次点の位置と得点差が小さい"
 DISAGREE = "単独判定とロール位相を使った判定が異なる"
@@ -138,10 +139,10 @@ def decide(a: FrameAnalysis, roll: RollValues, s: FrameSettings) -> FrameDecisio
                 left, right = found
                 conf, reasons, review = Confidence.ESTIMATED, [WEAK_BUT_CLEAR], []
         else:
-            left, right, settled, disputed = gap.measure_inferred(left, right)
+            left, right, settled, doubt = gap.measure_inferred(left, right, near is not None)
             clash = clash and not settled
-            if disputed and near is None and not clash:
-                review.append(OWN_LINE)
+            if doubt and near is None and not clash:
+                review.append(doubt)
         if not review:
             unsure = gap.settle_doubts(left, right, unsure)
     if clash:
@@ -314,20 +315,26 @@ class _Gap:
         seen = score - e.score >= C.WEAK  # 和から自分の得点を引くと、隣の縁の得点
         return e, seen, is_disputed(self.strip, self.a.u0, at, sign, e)
 
-    def measure_inferred(self, left: EdgeCurve, right: EdgeCurve) -> tuple[EdgeCurve, EdgeCurve, bool, bool]:
-        """反対側から推定した縁を、隣のコマの縁から決め直す。(左, 右, 決め直したか, このコマ自身の線と食い違うか)
+    def measure_inferred(self, left: EdgeCurve, right: EdgeCurve, manual: bool,
+                         ) -> tuple[EdgeCurve, EdgeCurve, bool, str | None]:
+        """反対側から推定した縁を、隣のコマの縁から決め直す。(左, 右, 決め直したか, 要確認の理由)
 
         隣の縁が見えず、このコマの中の線だけで決まった位置は使わない。それが推定した位置と離れていれば、
-        どちらが本当の縁か分からない
+        どちらが本当の縁か分からない。隣の縁から決めた位置が、コマ長とも位相とも合わなければ、
+        このコマだけ間の幅が違うかもしれないので使わない(要確認にしない手動の位置では、そのまま使う)
         """
         sides = {-1: left, 1: right}
         for sign, e in sides.items():
             if e.source is EdgeSource.INFERRED:  # 多くても片側だけ
                 found, seen, disputed = self._beside_neighbor(self._starts(e, sides[-sign], sign), sign)
-                if seen:
-                    return *((found, right) if sign < 0 else (left, found)), True, disputed
-                return left, right, False, found is not None and abs(found.mid - e.mid) > C.PAIR_OWN_TOL
-        return left, right, False, False
+                if not seen:
+                    away = found is not None and abs(found.mid - e.mid) > C.PAIR_OWN_TOL
+                    return left, right, False, OWN_LINE if away else None
+                guesses = _guesses(sides[-sign], sign, self.roll, self.ways)
+                if not manual and min(abs(found.mid - x) for x in guesses) > C.WEAK_WIDTH:
+                    return left, right, False, NEIGHBOR_CONFLICT
+                return *((found, right) if sign < 0 else (left, found)), True, OWN_LINE if disputed else None
+        return left, right, False, None
 
     def _starts(self, e: EdgeCurve, other: EdgeCurve, sign: int) -> tuple[float, ...]:
         """推定した縁 e を探し直す位置。2通りの推定が食い違うときは、その両方"""

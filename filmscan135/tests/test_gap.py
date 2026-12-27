@@ -231,6 +231,22 @@ def test_inferred_edge_follows_the_neighbor(side):
     assert errors(near, f)[:2].max() < 0.18 < errors(far, f)[:2].max()
 
 
+@pytest.mark.parametrize("side", ["left", "right"])
+@pytest.mark.parametrize("by", [0.5, -0.5])
+def test_only_this_gap_is_different(reference, side, by):
+    """このコマだけ間の幅が違うと、隣のコマから決めた縁は同じだけずれる。コマ長とも位相とも合わないので使わない"""
+    f = Film(wave=0.6, **{f"{side}_step": 0.0})
+    a, r = analysis(f), roll(gap=GAP + by)
+    reason = P.LEFT_INFERRED if side == "left" else P.RIGHT_INFERRED
+    d = decide(a, r, AUTO)
+    assert (d.confidence, d.reasons) == (REVIEW, (reason, P.NEIGHBOR_CONFLICT))
+    assert errors(d, f)[:2].max() < 0.05
+    same_as_reference(reference, a, r, d)
+    d = decide(a, r, FrameSettings(center_px=u_to_px(film_map(), f.center)))  # 手で位置を決めたコマでは問わない
+    assert (d.confidence, d.reasons) == (ESTIMATED, (reason,))
+    same_as_reference(reference, a, r, d, near=f.center)
+
+
 def own_line(inside: float) -> tuple[Film, np.ndarray]:
     """左の縁が見えず、隣のコマもない。本当の縁の inside mm だけ内側に、像の中の弱い線がある"""
     f = replace(ONE_SIDE, neighbors=False)

@@ -31,7 +31,7 @@ W_RANGE, W_ROLL = (36.2, 37.4), .3  # 粗探索のコマ長 [mm] / ロールの�
 WEAK_WIDTH, CUT_TOL = 0.4, 0.8      # 弱い縁があるときに許すコマ長の差 / 縁が写っているとみなす余裕 [mm]
 TB_ROLL = 0.5                       # ロール値の計算と向きの判別に使う上下辺の得点
 RMS_MAX, SHEAR_MAX = 0.15, 6.0      # 格子の残差 [mm] と剪断角 [度] の上限。超えたら要確認
-END_GAP, END_COLUMN, END_RUN = (.12, .50), .8, .30      # 切り口: 透過光と未露光部の差の範囲(自然対数) / フィルムの外とみなす列の割合 / 続く幅 [mm]
+END_GAP, END_COLUMN, END_RUN, END_RUN_BORDER = (.12, .50), .8, .30, .05      # 切り口: 透過光と未露光部の差の範囲(自然対数) / フィルムの外とみなす列の割合 / 続く幅 [mm] / 同じく、写真の端で切れているとき
 END_RIM, END_FILL = .20, .10        # 切り口の内側の、断面の影で暗くなる幅 / 塗りつぶす明るさを測る幅 [mm]
 END_BLUR, END_NEAR, END_OVER = .35, .15, .5     # 切り口に近くて縁を測れない範囲 / 弱い縁でも測定値を使う差 / コマの途中で切れているとみなす量 [mm]
 GAP_AT, GAP_REACH, GAP_ROOM, GAP_IQR = 1.2, .9, .5, .15     # コマの間の幅の測定: 隣のコマの縁を探す位置と範囲 / 写っている範囲の端からの余裕 / 四分位範囲の上限 [mm]
@@ -251,7 +251,7 @@ def film_ends(L, u0, vis):
     if len(gap) < 3: return L, WHOLE
     lit = L > np.float32(c[0] + c[1] * u / 25 + (c[2] * v / D)[:, None] - min(np.percentile(gap, 25), END_GAP[1]) / 2)
     a, b = round((2.4 + 4.5) * S), round((25.8 + 4.5) * S); seen = np.flatnonzero((u > vis[0]) & (u < vis[1])); s0, s1 = seen[0], seen[-1] + 1
-    e = np.flatnonzero(np.diff(np.r_[0, lit[a:b, s0:s1].mean(0) >= END_COLUMN, 0])) + s0; runs = [r for r in e.reshape(-1, 2) if r[1] - r[0] >= END_RUN * S]
+    e = np.flatnonzero(np.diff(np.r_[0, lit[a:b, s0:s1].mean(0) >= END_COLUMN, 0])) + s0; runs = [r for r in e.reshape(-1, 2) if r[1] - r[0] >= (END_RUN_BORDER if r[0] == s0 or r[1] == s1 else END_RUN) * S]      # 写真の端で切れた光は、短くてもよい
     if not runs: return L, WHOLE
     z = np.r_[s0, np.ravel(runs), s1].reshape(-1, 2); x0, x1 = z[np.argmax(z[:, 1] - z[:, 0])]; mid = (x0 + x1) // 2        # 透過光で区切られた、最も長い区間がこのフィルム
     def cover(L, lit, mid):                                                 # 右側の切り口より外を、すぐ内側の明るさで塗る
@@ -263,9 +263,10 @@ def film_ends(L, u0, vis):
         line = T(at(np.arange(h) + .5)) @ robust(T(at(np.array(t))), np.array(x), .01 * S); st = np.clip(np.round(line - END_RIM * S).astype(int), f, n); L = L.copy()
         for y in range(h): L[y, st[y]:] = L[y, st[y] - f:st[y]].mean()
         return L, float(line[a:b].min())
+    beyond = lambda lit, x, end: np.pad(lit[:, :end], ((0, 0), (0, round(END_RUN * S))), constant_values=True) if end - x < END_RUN * S else lit      # 短い光は、写真の端の先にも続いているとみなす
     lo, hi = WHOLE
-    if x1 < s1 and (r := cover(L, lit, mid)): L, hi = r[0], float(u0 + r[1] / S)
-    if x0 > s0 and (r := cover(L[:, ::-1], lit[:, ::-1], n - mid)): L, lo = r[0][:, ::-1], float(u0 + (n - r[1]) / S)
+    if x1 < s1 and (r := cover(L, beyond(lit, x1, s1), mid)): L, hi = r[0], float(u0 + r[1] / S)
+    if x0 > s0 and (r := cover(L[:, ::-1], beyond(lit[:, ::-1], n - x0, n - s0), n - mid)): L, lo = r[0][:, ::-1], float(u0 + (n - r[1]) / S)
     return np.ascontiguousarray(L), (lo, hi)
 
 def box_step(L, w, gap):
@@ -439,6 +440,9 @@ def decide(L, u0, u1, c0, roll, near=None, info=None):
         for k, o, sg in (("L", "R", -1), ("R", "L", 1)):
             if conf == "ESTIMATED" and src[k] == "推定" and src[o] == "測定" and "反対側の縁" in why[0]:       # 片側を推定した。2通りの推定が食い違うときは、両方の近くを探す
                 x, y, m = guess(middle(e[o]), sg, roll, ways); z, seen, bad = pair([x, y] if clash else [m], sg)
+                if seen and near is None and min(abs(middle(z) - x), abs(middle(z) - y)) > WEAK_WIDTH:      # コマ長とも位相とも合わない。このコマだけ間の幅が違うかもしれない
+                    if not clash: conf = "REVIEW"; why.append("隣のコマから決めた縁の位置が、コマ長とも位相とも合わない"); break
+                    continue
                 if seen: e[k] = z; clash = None
                 elif z: bad = abs(middle(z) - middle(e[k])) > PAIR_OWN     # 隣の縁が見えず、このコマの中の線だけで決まった位置は使わない。推定した位置と離れていれば、どちらが本当の縁か分からない
                 if bad and near is None and not clash: conf = "REVIEW"; why.append("ほかのコマから決めた縁と違う所に、縁らしい線がある"); break

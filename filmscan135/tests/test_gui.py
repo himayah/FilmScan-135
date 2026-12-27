@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import gui_kit
@@ -995,6 +996,13 @@ def test_texts_fit(opener, folder, size):
     pause(30)
     assert not cut(d)
     d.reject()
+
+
+@pytest.mark.parametrize("reason", [pipeline.WEAK_BUT_CLEAR, pipeline.LEFT_INFERRED])
+def test_thin_is_said_once(reason):
+    """「とても薄いコマ」を、理由の文と前置きの両方で言わない"""
+    frame = SimpleNamespace(decision=SimpleNamespace(box=True), auto=SimpleNamespace(reasons=(reason,)))
+    assert strings.explain(Category.ESTIMATED, frame, thin=True).count("とても薄いコマ") == 1
 
 
 def test_every_reason_has_words():

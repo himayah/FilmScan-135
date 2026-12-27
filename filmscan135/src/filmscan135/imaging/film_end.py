@@ -34,8 +34,10 @@ def cover_film_ends(strip: np.ndarray, u0: float, visible: tuple[float, float],
     first, last = int(seen[0]), int(seen[-1]) + 1
     outside = lit[a:b, first:last].mean(0) >= C.END_COLUMN
     ends = np.flatnonzero(np.diff(np.concatenate([[False], outside, [False]]).astype(np.int8))) + first
-    runs = [r for r in ends.reshape(-1, 2) if r[1] - r[0] >= C.END_RUN * _S]
-    if not runs:
+    runs = ends.reshape(-1, 2)
+    border = (runs[:, 0] == first) | (runs[:, 1] == last)  # 写真の端で切れていて、本当はもっと続いている
+    runs = runs[runs[:, 1] - runs[:, 0] >= np.where(border, C.END_RUN_AT_BORDER, C.END_RUN) * _S]
+    if not len(runs):
         return strip, WHOLE
 
     # 透過光で区切られた区間のうち、最も長いものがこのフィルム
@@ -43,10 +45,10 @@ def cover_film_ends(strip: np.ndarray, u0: float, visible: tuple[float, float],
     begin, end = bounds[np.argmax(bounds[:, 1] - bounds[:, 0])]
     middle = int(begin + end) // 2
     lo, hi = WHOLE
-    if end < last and (found := _cover_right(strip, lit, middle, a, b)):
+    if end < last and (found := _cover_right(strip, _lit_beyond(lit, end, last), middle, a, b)):
         strip, x = found
         hi = float(u0 + x / _S)
-    if begin > first and (found := _cover_right(strip[:, ::-1], lit[:, ::-1], n - middle, a, b)):
+    if begin > first and (found := _cover_right(strip[:, ::-1], _lit_beyond(lit[:, ::-1], n - begin, n - first), n - middle, a, b)):
         strip, x = found[0][:, ::-1], found[1]
         lo = float(u0 + (n - x) / _S)
     return np.ascontiguousarray(strip), (lo, hi)
@@ -100,6 +102,12 @@ def _robust(A: np.ndarray, y: np.ndarray, noise: float) -> tuple[np.ndarray, np.
         err = np.abs(y - A @ coef)
         w = 1 / (1 + (err / (2 * (1.48 * np.median(err) + noise))) ** 2)
     return coef, err
+
+
+def _lit_beyond(lit: np.ndarray, end: int, last: int) -> np.ndarray:
+    """右側の切り口 end から写真の端 last までが短すぎて測れないときは、端の先にも透過光が続いているとみなす"""
+    k = round(C.END_RUN * _S)
+    return np.pad(lit[:, :last], ((0, 0), (0, k)), constant_values=True) if last - end < k else lit
 
 
 def _cover_right(strip: np.ndarray, lit: np.ndarray, middle: int, a: int, b: int) -> tuple[np.ndarray, float] | None:

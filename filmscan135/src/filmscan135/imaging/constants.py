@@ -67,6 +67,7 @@ END_LIGHT_NOISE = 0.01  # 外れ値の幅 = 1.48×中央値 + これ
 END_GAP_MIN, END_GAP_MAX = 0.12, 0.50  # 透過光と未露光部の差。これより小さい標本は使わない / 上限
 END_COLUMN = 0.8  # コマの高さのうち、透過光がこの割合以上の列はフィルムの外
 END_RUN = 0.30  # 透過光がこの幅以上続く所だけを見る
+END_RUN_AT_BORDER = 0.05  # 同じく、写真の端で切れているとき
 END_BANDS_MIN = 6  # 切り口を測れた束の最少数
 END_CURVE_NOISE = 0.01  # 切り口の曲線の、外れ値の幅 [mm]
 END_REWEIGHTS = 10
