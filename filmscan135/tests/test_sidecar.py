@@ -55,7 +55,7 @@ def test_defaults_are_not_written(folder):
 
 def test_example_in_the_design(folder):
     """設計書8.1の例を、そのまま読む"""
-    text = next((Path(__file__).parents[2]).glob("アプリ設計書_opus.md")).read_text("utf8")
+    text = (Path(__file__).parents[2] / "docs/アプリ設計書_opus.md").read_text("utf8")
     text = text[text.index("## 8.1"):]
     (folder / "filmscan135.json").write_text(text.split("```json")[1].split("```")[0], "utf8")
     got = Sidecar(folder).load()

@@ -32,7 +32,6 @@ Thumbs.db
 *.[tT][iI][fF]
 *.[tT][iI][fF][fF]
 *.[dD][nN][gG]
-!/docs/images/*.png
 !/filmscan135/src/filmscan135/**/*.png
 
 # filmscan135 の設定ファイル（写真のフォルダに作られる）
