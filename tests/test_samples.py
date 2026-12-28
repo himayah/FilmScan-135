@@ -157,10 +157,10 @@ def _cut_end(job):
                 continue  # 切り口の外がほとんど写らない
             cut = np.where(x > 0, level, strip - 0.1 * ((x > -0.12) & (x <= 0)))
             cut = np.where(strip < C.END_DARK, strip, cut).astype(np.float32)
-            covered, film = cover_film_ends(cut, a.u0, a.visible)
+            covered, film, film_mid = cover_film_ends(cut, a.u0, a.visible)
             ways = []
-            for s, ends in ((covered, film), (cut, a.film)):  # 対策あり / なし
-                b = _solo(replace(a, strip=s, film=ends))
+            for s, ends, mid in ((covered, film, film_mid), (cut, a.film, a.film_mid)):  # 対策あり / なし
+                b = _solo(replace(a, strip=s, film=ends, film_mid=mid))
                 d = decide(b, roll, FrameSettings())
                 ways.append((d.confidence, _lr_error(d.box, true.left.mid, true.right.mid)))
             found = tuple(np.isfinite(film)) == ((True, False) if side < 0 else (False, True))

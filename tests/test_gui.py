@@ -1005,6 +1005,15 @@ def test_thin_is_said_once(reason):
     assert strings.explain(Category.ESTIMATED, frame, thin=True).count("とても薄いコマ") == 1
 
 
+@pytest.mark.parametrize("reasons", [
+    (pipeline.NEIGHBOR_CONFLICT,), (pipeline.SMALL_MARGIN, pipeline.NEIGHBOR_CONFLICT), (pipeline.DISAGREE, pipeline.END_HIDDEN)])
+def test_no_dragging_where_it_does_not_help(reasons):
+    """ドラッグすると信じなかった位置に飛ぶ、または同じ推定に戻るコマでは、辺を動かすよう勧める"""
+    frame = SimpleNamespace(decision=SimpleNamespace(box=True), auto=SimpleNamespace(reasons=reasons))
+    text = strings.explain(Category.REVIEW, frame)
+    assert "辺を動かして" in text and "ドラッグ" not in text
+
+
 def test_every_reason_has_words():
     reasons = {v for k, v in vars(pipeline).items() if k.isupper() and isinstance(v, str)}
     assert reasons == set(strings.REASONS)

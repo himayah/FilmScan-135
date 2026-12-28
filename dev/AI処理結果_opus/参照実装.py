@@ -32,6 +32,8 @@ WEAK_WIDTH, CUT_TOL = 0.4, 0.8      # 弱い縁があるときに許すコマ長
 TB_ROLL = 0.5                       # ロール値の計算と向きの判別に使う上下辺の得点
 RMS_MAX, SHEAR_MAX = 0.15, 6.0      # 格子の残差 [mm] と剪断角 [度] の上限。超えたら要確認
 END_GAP, END_COLUMN, END_RUN, END_RUN_BORDER = (.12, .50), .8, .30, .05      # 切り口: 透過光と未露光部の差の範囲(自然対数) / フィルムの外とみなす列の割合 / 続く幅 [mm] / 同じく、写真の端で切れているとき
+END_COLUMN_BORDER, TIE = .5, 1e-9      # 写真の端から続く列がフィルムの外になる割合 / 境目の値が丸めで分かれないようにする幅
+END_MIXED, END_MIXED_MAX, END_BOX_BLUR, END_BOX_BEYOND = (.1, .9), 3, .20, 1.      # 明るい所の境目がはっきりしない束の割合の範囲 / その最多数 / ライトボックスの端がぼけて暗くなる幅 / その外か隣のコマの像かを見分ける幅 [mm]
 END_RIM, END_FILL = .20, .10        # 切り口の内側の、断面の影で暗くなる幅 / 塗りつぶす明るさを測る幅 [mm]
 END_BLUR, END_NEAR, END_OVER = .35, .15, .5     # 切り口に近くて縁を測れない範囲 / 弱い縁でも測定値を使う差 / コマの途中で切れているとみなす量 [mm]
 GAP_AT, GAP_REACH, GAP_ROOM, GAP_IQR = 1.2, .9, .5, .15     # コマの間の幅の測定: 隣のコマの縁を探す位置と範囲 / 写っている範囲の端からの余裕 / 四分位範囲の上限 [mm]
@@ -235,7 +237,7 @@ def robust(A, y, noise):
     return c
 
 def film_ends(L, u0, vis):
-    """フィルムの切り口より外を塗りつぶした帯と、フィルムのある範囲 [mm]。
+    """フィルムの切り口より外を塗りつぶした帯と、フィルムのある範囲 [mm] を2通り(コマの高さで最も内側、高さの中央)。
     切り口の外は透過光だけで、送り穴の中と同じ明るさになる。そのままだと、満点の縁に見える"""
     h, n = L.shape; u, v = u0 + (np.arange(n) + .5) / S, -4.5 + (np.arange(h) + .5) / S; light, base = [], []
     def sample(u_, v_):
@@ -246,13 +248,25 @@ def film_ends(L, u0, vis):
         for v_ in (0., D):
             for k, q in ((i, light), (i + .5, base)):                       # 穴の中=透過光、穴の間=未露光部
                 x = sample(k * P, v_); q += [] if x is None else [(k * P, v_, x)]
-    if len(light) < 6 or not base: return L, WHOLE
-    q, b = np.array(light), np.array(base); X = lambda a, b: np.stack([np.ones_like(a), a / 25, b / D], -1); c = robust(X(q[:, 0], q[:, 1]), q[:, 2], .01); gap = X(b[:, 0], b[:, 1]) @ c - b[:, 2]; gap = gap[gap > END_GAP[0]]
-    if len(gap) < 3: return L, WHOLE
+    if not light or not base: return L, WHOLE, WHOLE
+    q, b = np.array(light), np.array(base); b_ = b; q = q[q[:, 2] > np.median(b[:, 2])]      # ライトボックスの外などの暗い所は、透過光ではない
+    if len(q) < 6: return L, WHOLE, WHOLE
+    X = lambda a, b: np.stack([np.ones_like(a), a / 25, b / D], -1); c = robust(X(q[:, 0], q[:, 1]), q[:, 2], .01); gap = X(b[:, 0], b[:, 1]) @ c - b[:, 2]; gap = gap[gap > END_GAP[0]]
+    if len(gap) < 3: return L, WHOLE, WHOLE
     lit = L > np.float32(c[0] + c[1] * u / 25 + (c[2] * v / D)[:, None] - min(np.percentile(gap, 25), END_GAP[1]) / 2)
     a, b = round((2.4 + 4.5) * S), round((25.8 + 4.5) * S); seen = np.flatnonzero((u > vis[0]) & (u < vis[1])); s0, s1 = seen[0], seen[-1] + 1
-    e = np.flatnonzero(np.diff(np.r_[0, lit[a:b, s0:s1].mean(0) >= END_COLUMN, 0])) + s0; runs = [r for r in e.reshape(-1, 2) if r[1] - r[0] >= (END_RUN_BORDER if r[0] == s0 or r[1] == s1 else END_RUN) * S]      # 写真の端で切れた光は、短くてもよい
-    if not runs: return L, WHOLE
+    share = lit[a:b].mean(0); m = S // 2; z = lit[a:a + (b - a) // m * m].reshape((b - a) // m, m, n).mean(1); mixed = ((z > END_MIXED[0]) & (z < END_MIXED[1])).sum(0)
+    out = share >= END_COLUMN; part = out | (share >= END_COLUMN_BORDER) & (mixed <= END_MIXED_MAX)      # 傾いた切り口は、写真の端では高さの一部にしか写らない。コマの間の反射はまだらなので除く
+    dark = np.median(b_[:, 2]) - END_GAP[0]; box = np.flatnonzero(np.median(L[a:b, s0:s1], 0) >= dark) + s0; k, w = round(END_BOX_BLUR * S), round(END_BOX_BEYOND * S)
+    is_film = lambda i, j: min(np.median(L[round((v_ - .8 + 4.5) * S):round((v_ + .8 + 4.5) * S), i:j]) for v_ in (0., D)) >= dark
+    if not len(box): return L, WHOLE, WHOLE
+    x0, x1 = box[0], box[-1] + 1      # 両端の、未露光部より暗い列はライトボックスの外(送り穴の列が明るければ、隣のコマの像)。その手前で切れた透過光も、写真の端と同じに扱う。端のぼけも除く
+    if x0 > s0 and not is_film(max(x0 - w, s0), x0): s0 = x0 + np.argmax(part[x0:min(x0 + k, x1)])
+    if x1 < s1 and not is_film(x1, min(x1 + w, s1)): s1 = x1 - np.argmax(part[max(x1 - k, x0):x1][::-1])
+    out = out[s0:s1]; part = part[s0:s1]
+    for d in (1, -1): out[::d][:int(np.argmin(np.r_[part[::d], False]))] = True
+    e = np.flatnonzero(np.diff(np.r_[0, out, 0])) + s0; runs = [r for r in e.reshape(-1, 2) if r[1] - r[0] >= (END_RUN_BORDER if r[0] == s0 or r[1] == s1 else END_RUN) * S]      # 写真の端で切れた光は、短くてもよい
+    if not runs: return L, WHOLE, WHOLE
     z = np.r_[s0, np.ravel(runs), s1].reshape(-1, 2); x0, x1 = z[np.argmax(z[:, 1] - z[:, 0])]; mid = (x0 + x1) // 2        # 透過光で区切られた、最も長い区間がこのフィルム
     def cover(L, lit, mid):                                                 # 右側の切り口より外を、すぐ内側の明るさで塗る
         m, k, f = S // 2, round(END_RUN * S), round(END_FILL * S); at = lambda y: np.clip((y - (a + b) / 2) / ((b - a) / 2), -1, 1); T = lambda t: np.stack([np.ones_like(t), t, t * t], -1); t, x = [], []
@@ -262,12 +276,12 @@ def film_ends(L, u0, vis):
         if len(t) < 6: return None
         line = T(at(np.arange(h) + .5)) @ robust(T(at(np.array(t))), np.array(x), .01 * S); st = np.clip(np.round(line - END_RIM * S).astype(int), f, n); L = L.copy()
         for y in range(h): L[y, st[y]:] = L[y, st[y] - f:st[y]].mean()
-        return L, float(line[a:b].min())
+        return L, float(line[a:b].min()), float(line[(a + b) // 2])
     beyond = lambda lit, x, end: np.pad(lit[:, :end], ((0, 0), (0, round(END_RUN * S))), constant_values=True) if end - x < END_RUN * S else lit      # 短い光は、写真の端の先にも続いているとみなす
-    lo, hi = WHOLE
-    if x1 < s1 and (r := cover(L, beyond(lit, x1, s1), mid)): L, hi = r[0], float(u0 + r[1] / S)
-    if x0 > s0 and (r := cover(L[:, ::-1], beyond(lit[:, ::-1], n - x0, n - s0), n - mid)): L, lo = r[0][:, ::-1], float(u0 + (n - r[1]) / S)
-    return np.ascontiguousarray(L), (lo, hi)
+    lo, hi = WHOLE; lm, hm = WHOLE
+    if x1 < s1 and (r := cover(L, beyond(lit, x1, s1), mid)): L, hi, hm = r[0], float(u0 + r[1] / S), float(u0 + r[2] / S)
+    if x0 > s0 and (r := cover(L[:, ::-1], beyond(lit[:, ::-1], n - x0, n - s0), n - mid)): L, lo, lm = r[0][:, ::-1], float(u0 + (n - r[1]) / S), float(u0 + (n - r[2]) / S)
+    return np.ascontiguousarray(L), (lo, hi), (lm, hm)
 
 def box_step(L, w, gap):
     c = np.cumsum(np.insert(L, 0, 0, axis=1), axis=1); n = L.shape[1]; o = np.zeros_like(L); i = np.arange(w + gap, n - w - gap)
@@ -346,7 +360,7 @@ def refine_pair(L, u0, x0, gap, sg):
 
 def disputed(L, u0, x0, sg, e):
     """隣のコマの縁から決めた縁 e(x0 の前後を探した)と違う所に、このコマ自身の縁らしい線があるか"""
-    I = rows(L, 2.2, 26); s_, o, _, b_ = fit_curve(sg * box_step(I, 5, 0), x0 - u0, np.linspace(-1, 1, len(I)), np.arange(-PAIR_REACH, PAIR_REACH + .001, .025), np.arange(-.2, .21, .05), np.arange(-.45, .46, .05)); return s_ >= WEAK and abs(x0 + o + b_ - e["pos"] - e["bow"]) > PAIR_OWN
+    I = rows(L, 2.2, 26); s_, o, _, b_ = fit_curve(sg * box_step(I, 5, 0), x0 - u0, np.linspace(-1, 1, len(I)), np.arange(-PAIR_REACH, PAIR_REACH + .001, .025), np.arange(-.2, .21, .05), np.arange(-.45, .46, .05)); return s_ >= WEAK and abs(x0 + o + b_ - e["pos"] - e["bow"]) > PAIR_OWN + TIE
 
 def darkness(L, u0, u1, seen, W):
     """コマの中心を0.1mmずつ動かし、左右の縁のすぐ外が、付近(両隣6mm)の最も明るい所よりどれだけ暗いか。0なら素抜け。左右の悪い方。(中心, 暗さ)"""
@@ -404,7 +418,7 @@ def decide(L, u0, u1, c0, roll, near=None, info=None):
         conf = "REVIEW"; why.append("左右の縁がどちらも弱い(ほぼ未露光・かぶり等)")
         for k, sg in (("L", -1), ("R", 1)):
             if e[k]["s"] < WEAK: e[k] = dict(pos=c["c"] + sg * roll["W"] / 2, tilt=0., bow=0., s=e[k]["s"]); src[k] = "仮置き"
-    film = info.get("film", WHOLE) if info else WHOLE; e0, s0 = dict(e), dict(src); mid = {k: e0[k]["pos"] + e0[k]["bow"] for k in "LR"}; lim = dict(L=film[0], R=film[1]); doubt = []
+    film = info.get("film", WHOLE) if info else WHOLE; e0, s0 = dict(e), dict(src); mid = {k: e0[k]["pos"] + e0[k]["bow"] for k in "LR"}; lim = dict(L=film[0], R=film[1]); doubt = []; fm = info.get("film_mid", film) if info else film; lim_mid = dict(L=fm[0], R=fm[1])
     clear = lambda k, sg: s0[k] == "測定" and sg * (lim[k] - mid[k]) > END_BLUR       # 切り口に邪魔されずに測れている
     for k, o, sg in (("L", "R", -1), ("R", "L", 1)):  # 切り口と重なる縁は塗りつぶされて見えないので、反対側の縁とコマ長から決める
         if s0[o] != "測定" or e0[o]["s"] < STRONG: continue
@@ -417,6 +431,7 @@ def decide(L, u0, u1, c0, roll, near=None, info=None):
         elif clear(k, sg) and e0[k]["s"] >= STRONG: doubt += ["フィルムの切り口の近くで、縁の位置がコマ長と合わない"] if off > WEAK_WIDTH else []
         elif not (clear(k, sg) and e0[k]["s"] >= WEAK and off < END_NEAR):
             x = lim[k] + sg * min(max(over, -END_RIM), 0.); b = e0[o]["bow"]; e[k] = dict(pos=x + b, tilt=0., bow=-b, s=e0[k]["s"]); src[k] = "推定"
+            if sg * (lim_mid[k] - (mid[o] + sg * roll["W"])) >= END_BLUR and not (s0[k] == "測定" and e0[k]["s"] >= WEAK and off < END_NEAR): doubt.append("コマの縁がフィルムの切り口に隠れている疑いがある")      # 傾いた切り口。中央では、推定した位置まで縁が見えるはず
             conf = "ESTIMATED"; why = [w for w in why if "切り口" in w] + [f"{'左' if k == 'L' else '右'}辺はフィルムの切り口と重なるので、反対側とロールのコマ長から推定"]
     if any(src[k] == "推定" and np.isfinite(lim[o]) for k, o in ("LR", "RL")): doubt.append("コマの縁がフィルムの切り口に隠れている疑いがある")   # もとにした縁が本物でないかもしれない
     if doubt: conf = "REVIEW"; why += list(dict.fromkeys(doubt))
@@ -444,7 +459,7 @@ def decide(L, u0, u1, c0, roll, near=None, info=None):
                     if not clash: conf = "REVIEW"; why.append("隣のコマから決めた縁の位置が、コマ長とも位相とも合わない"); break
                     continue
                 if seen: e[k] = z; clash = None
-                elif z: bad = abs(middle(z) - middle(e[k])) > PAIR_OWN     # 隣の縁が見えず、このコマの中の線だけで決まった位置は使わない。推定した位置と離れていれば、どちらが本当の縁か分からない
+                elif z: bad = abs(middle(z) - middle(e[k])) > PAIR_OWN + TIE     # 隣の縁が見えず、このコマの中の線だけで決まった位置は使わない。推定した位置と離れていれば、どちらが本当の縁か分からない
                 if bad and near is None and not clash: conf = "REVIEW"; why.append("ほかのコマから決めた縁と違う所に、縁らしい線がある"); break
         mL, mR = middle(e["L"]), middle(e["R"])
         if conf != "REVIEW" and (small or not agree) and only((mL + mR) / 2):
@@ -452,7 +467,7 @@ def decide(L, u0, u1, c0, roll, near=None, info=None):
             if not agree and fit: z = coarse(L, u0, u1, W=roll["W"], clear=dark[0][np.nan_to_num(dark[1], nan=9.) <= CLEAR_MAX]); agree = abs(z["c"] - (mL + mR) / 2) < AGREE and z["score"] - z["alt"] >= MARGIN_MIN
     if clash:                                        # どちらの推定が正しいか分からないので、コマ長だけで決めて要確認
         k, o, sg, x = clash
-        if not any("切り口" in w for w in why): e[k] = put(x, -e[o]["bow"], e[k]["s"]); mL, mR = middle(e["L"]), middle(e["R"])
+        if not any("切り口と重なるので" in w for w in why): e[k] = put(x, -e[o]["bow"], e[k]["s"]); mL, mR = middle(e["L"]), middle(e["R"])
         if near is None: conf = "REVIEW"; why.append("推定した縁の位置が、コマ長と位相で食い違う")
     if roll["n"] < 3 and "推定" in (src["L"], src["R"]): conf = "REVIEW"; why.append("ロールのコマ長を測れていないので、推定した縁を信じられない")      # コマ長は既定値
     if small: conf = "REVIEW"; why.append(f"次点の位置と得点差が小さい({margin:.2f})")
@@ -548,7 +563,7 @@ def pass1(path):
     t = time.time(); rgb, coef = load_image(path); t1 = time.time()
     try: M, info = fit_lattice(rgb)
     except RuntimeError as ex: return dict(path=path, error=str(ex))
-    u0, u1 = u_range(M, rgb.shape); R = resample(gray_of(rgb), M, u0, u1, -4.5, D + 4.5, S); info["vis"] = visible(M, rgb.shape); L, info["film"] = film_ends(np.log(np.maximum(R.astype(np.float32), 3)), u0, info["vis"])
+    u0, u1 = u_range(M, rgb.shape); R = resample(gray_of(rgb), M, u0, u1, -4.5, D + 4.5, S); info["vis"] = visible(M, rgb.shape); L, info["film"], info["film_mid"] = film_ends(np.log(np.maximum(R.astype(np.float32), 3)), u0, info["vis"])
     c = coarse(L, u0, u1); e = refine_lr(L, u0, c); mL, mR = [e[k]["pos"] + e[k]["bow"] for k in "LR"]; e.update(refine_tb(L, u0, mL, mR, NOMINAL["T"], NOMINAL["B"], .45)); info["gaps"] = gap_widths(L, u0, (max(info["film"][0], info["vis"][0]), min(info["film"][1], info["vis"][1])), e)
     return dict(path=path, M=M, info=info, u0=u0, u1=u1, c0=c, e0=e, L=L.astype(np.float16), t_load=t1 - t, t_ana=time.time() - t1)
 

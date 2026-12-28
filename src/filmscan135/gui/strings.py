@@ -49,12 +49,12 @@ REASONS: dict[str, tuple[str, str]] = {
     P.DISAGREE: ("ほかのコマとの並びと、このコマだけで見た位置が合いません。", _DRAG),
     P.SMALL_MARGIN: ("ほかの位置とも似ていて、コマの位置を決めきれません。", _DRAG),
     P.INFER_CONFLICT: ("片側の縁が見えず、ほかのコマの長さから決めた位置と、並びから決めた位置が合いません。", _DRAG),
-    P.NEIGHBOR_CONFLICT: ("片側の縁が見えず、前後のコマから決めた位置が、ほかのコマの長さとも並びとも合いません。", _DRAG),
+    P.NEIGHBOR_CONFLICT: ("片側の縁が見えず、前後のコマから決めた位置が、ほかのコマの長さとも並びとも合いません。", _EDGES),
     P.OWN_LINE: ("前後のコマの並びと、このコマの中の線とで、縁の位置が合いません。", _DRAG),
     P.NO_WIDTH: ("片側の縁が見えません。はっきり写ったコマが少なく、コマの長さも決められないので、枠の大きさが違うかもしれません。", _EDGES),
     P.FILM_CUT: ("コマの途中でフィルムが切れています。", "残っている部分に" + _EDGES),
     P.END_DISAGREE: ("フィルムの切り口の近くで、コマの長さがほかのコマと違います。", _DRAG),
-    P.END_HIDDEN: ("コマの縁が、フィルムの切り口に隠れているかもしれません。", _DRAG),
+    P.END_HIDDEN: ("コマの縁が、フィルムの切り口に隠れているかもしれません。", _EDGES),
     P.BAD_LATTICE: ("送り穴の並びがゆがんでいて、枠の位置がずれているかもしれません。", _DRAG),
     P.LEFT_INFERRED: ("片側の縁が弱いため、反対側の縁とほかのコマから推定しました。", ""),
     P.RIGHT_INFERRED: ("片側の縁が弱いため、反対側の縁とほかのコマから推定しました。", ""),
@@ -69,6 +69,8 @@ TWISTED = "四隅の丸がねじれているので、確定できません。丸
 _THIN = "とても薄いコマです。"
 BLACK_FILM = "フィルムの端が写っていない部分は黒になります。"
 BLACK_PHOTO = "写真に写っていない部分は黒になります。"
+# 枠を左右にドラッグすると、信じなかった位置が使われるか、同じ推定に戻る理由。ほかの理由があっても、辺を動かすよう勧める
+_EDGES_ONLY = (P.NEIGHBOR_CONFLICT, P.END_HIDDEN)
 
 
 def explain(category: Category, frame: Frame | None, *, moved: bool = False, pending: bool = False,
@@ -91,6 +93,8 @@ def explain(category: Category, frame: Frame | None, *, moved: bool = False, pen
     before = _THIN if thin else ""
     if category is Category.REVIEW:
         what, todo = _reason(frame.auto.reasons, True) or ("", _DRAG)
+        if todo == _DRAG and any(r in frame.auto.reasons for r in _EDGES_ONLY):
+            todo = _EDGES
         return before + what + todo + (black if P.CUT not in frame.auto.reasons else "")
     what, _ = _reason(frame.auto.reasons, False) or ("四辺とも検出できました。", "")
     return (before if P.WEAK_BUT_CLEAR not in frame.auto.reasons else "") + what + black

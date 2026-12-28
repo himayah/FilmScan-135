@@ -330,7 +330,7 @@ def test_thin_picture_with_an_own_line(reference, side, by, conf):
     a = replace(a, strip=np.where(neighbor, ln_strip(Film()), a.strip).astype(np.float16))
     assert decide(a, r, AUTO).confidence is conf
     q = reference.decide(a.strip.astype(np.float32), *f.u, dict(c=a.coarse_c), for_reference(r),
-                         info=dict(vis=f.u, film=a.film, rms=0.01, shear=0.2))
+                         info=dict(vis=f.u, film=a.film, film_mid=a.film_mid, rms=0.01, shear=0.2))
     assert q["conf"] == conf.name
 
 
@@ -468,7 +468,7 @@ def for_reference(r):
 def same_as_reference(reference, a, r, d, near=None):
     """判定、理由、左右の縁が、参照実装と同じ"""
     q = reference.decide(a.strip.astype(np.float32), a.u0, a.u1, dict(c=a.coarse_c), for_reference(r), near=near,
-                         info=dict(vis=a.visible, film=a.film, rms=0.01, shear=0.2))
+                         info=dict(vis=a.visible, film=a.film, film_mid=a.film_mid, rms=0.01, shear=0.2))
     assert (d.confidence.name, " / ".join(d.reasons) or "四辺とも整合") == (
         q["conf"], " / ".join(w.split("(0.")[0] for w in q["why"].split(" / "))), r
     for k, e in zip("LR", (d.box.left, d.box.right)):
@@ -500,3 +500,96 @@ def test_same_as_reference(reference, seed):
         widths = reference.gap_widths(strip, f.u[0], f.u, q0 := reference.refine_lr(strip, f.u[0], dict(c=f.center, W=f.width)))
         left, right = (replace(d.box.left, pos=q0[k]["pos"], bow=q0[k]["bow"], score=q0[k]["s"]) for k in "LR")
         assert gap_widths(strip, f.u[0], f.u, left, right) == pytest.approx(tuple(widths), abs=1e-6)
+
+
+# ---------------------------------------------------------------- 境目の条件
+
+
+def test_neighbor_needs_to_match_only_one_of_the_two_guesses(reference):
+    """コマ長の推定に合えば、位相の推定と0.4mmより離れていても、隣のコマから決めた縁を使う"""
+    f = ONE_SIDE
+    a, r = analysis(f), roll(phi=(f.center - 0.25) % C.PITCH, gap=GAP)
+    d = decide(a, r, AUTO)
+    assert (d.confidence, d.reasons) == (ESTIMATED, (P.LEFT_INFERRED,))
+    assert errors(d, f)[:2].max() < 0.2
+    same_as_reference(reference, a, r, d)
+
+
+@pytest.mark.parametrize("shift", [-0.45, -0.6])
+def test_clash_with_a_far_neighbor_is_placed_by_the_width(reference, shift):
+    """2通りの推定が食い違い、隣から決めた位置がどちらにも合わないときは、コマ長だけで決めて要確認にする"""
+    f = ONE_SIDE
+    a, r = analysis(f), roll(phi=(f.center + shift) % C.PITCH, gap=GAP + 0.5)
+    d = decide(a, r, AUTO)
+    assert d.confidence is REVIEW and P.INFER_CONFLICT in d.reasons and P.NEIGHBOR_CONFLICT not in d.reasons
+    assert errors(d, f)[:2].max() < 0.05
+    same_as_reference(reference, a, r, d)
+
+
+@pytest.mark.parametrize("by, low, high", [(-0.3, -0.25, -0.1), (0.3, 0.15, 0.35)])
+def test_neighbor_within_the_tolerance_is_used(reference, by, low, high):
+    """間の幅の違いが0.4mmまでなら、隣のコマから決めた縁を使う"""
+    f = ONE_SIDE
+    a, r = analysis(f), roll(gap=GAP + by)
+    d = decide(a, r, AUTO)
+    assert (d.confidence, d.reasons) == (ESTIMATED, (P.LEFT_INFERRED,))
+    assert low < d.box.left.mid - (f.center - f.width / 2) < high  # コマ長だけで決めた位置(ずれ約0)ではない
+    same_as_reference(reference, a, r, d)
+
+
+@pytest.mark.parametrize("hidden, side", [("left", 1), ("right", -1)])
+def test_clash_beside_a_doubtful_end(reference, hidden, side):
+    """推定が食い違い、切り口の疑いもあるコマ。切り口から推定していなければ、コマ長だけで決める"""
+    f = cut_film(side, 1.5, wave=0.6, **{f"{hidden}_step": 0.0})
+    a, r = analysis(f), roll(phi=(f.center + 0.45) % C.PITCH)
+    d = decide(a, r, AUTO)
+    assert d.confidence is REVIEW and {P.END_HIDDEN, P.INFER_CONFLICT} <= set(d.reasons)
+    same_as_reference(reference, a, r, d)
+
+
+def test_difference_of_exactly_the_tolerance(reference):
+    """隣から決めた縁と推定の差が、ちょうど0.30mmになる帯。丸めの違いで、本体と参照実装が分かれない"""
+    f = Film(center=2.894231566750225, density=0.03, wave=0.6, left_step=0.5)
+    a, r = analysis(f), roll(phi=2.894231566750225, phase_sd=0.05, gap=0.7000000000000014)
+    same_as_reference(reference, a, r, decide(a, r, AUTO))
+
+
+@pytest.mark.parametrize("over, conflict", [(1e-12, False), (1e-6, True)])
+def test_rounding_at_the_tolerance(monkeypatch, over, conflict):
+    """丸めの分だけ0.30mmを超えた差は、超えていないとみなす(TIE)。本体の2か所を直に確かめる"""
+    f = ONE_SIDE
+    a, r = analysis(f), roll(gap=GAP)
+    strip = a.strip.astype(np.float32)
+    at = f.center + f.width / 2
+    far = replace(a.box0.right, pos=at + 5.0, tilt=0.0, bow=0.0)
+    seen = []
+    with monkeypatch.context() as m:
+        m.setattr("filmscan135.imaging.gap._refine", lambda *x: seen.append(replace(far, pos=at, score=1.0)) or seen[-1])
+        assert is_disputed(strip, a.u0, at, 1, replace(far, pos=at + C.PAIR_OWN_TOL + over)) is conflict
+    assert seen
+
+    guess = replace(a.box0.left, pos=0.0, tilt=0.0, bow=0.0, source=INFERRED)
+    found = replace(guess, pos=C.PAIR_OWN_TOL + over)
+    gap = P._Gap(strip, a, r, [r])
+    monkeypatch.setattr(gap, "_beside_neighbor", lambda *x: (found, False, False))
+    assert gap.measure_inferred(guess, a.box0.right, False)[3] == (P.OWN_LINE if conflict else None)
+
+
+@pytest.mark.parametrize("film, values", [
+    # 両側を弱い縁で決めると、コマ長の推定と位相の推定が食い違う
+    (Film(center=-1.1351819427955785, width=35.9, density=0.014, wave=0.6, clear=((-19.08518194279558, -18.785181942795578),)),
+     dict(phi=4.014818057204422, phase_sd=0.3, gap=2.5000000000000013)),
+    # 中心が位相に合わない
+    (Film(center=-0.2905041003803146, width=37.4, density=0.022, wave=0.6, clear=((17.809495899619684, 18.409495899619685),)),
+     dict(phi=0.3094958996196854, width_sd=0.4, phase_sd=0.05, gap=0.6000000000000014)),
+    # 素抜けで探し直すと、次点との差が小さい
+    (Film(center=2.7026449309298766, width=36.4, density=0.03, wave=0.3, neighbors=False,
+          clear=((20.302644930929873, 20.902644930929874),)),
+     dict(phi=3.3026449309298767, width=37.199999999999996, phase_sd=0.3)),
+])
+def test_thin_frames_that_must_stay_in_review(reference, film, values):
+    """規則を1つ外すと、確認なしで0.4mm以上誤る帯(薄い像の点検の指摘5)"""
+    a, r = analysis(film), roll(**values)
+    d = decide(a, r, AUTO)
+    assert d.confidence is REVIEW
+    same_as_reference(reference, a, r, d)

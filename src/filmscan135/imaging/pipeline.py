@@ -78,7 +78,7 @@ def _analyze(path: Path, gray: np.ndarray) -> FrameAnalysis:
     m, info = fit_lattice(gray)
     u0, u1 = u_range(m, gray.shape)
     visible = visible_range(m, gray.shape)
-    strip, film = cover_film_ends(detection_strip(gray, m, u0, u1), u0, visible)
+    strip, film, film_mid = cover_film_ends(detection_strip(gray, m, u0, u1), u0, visible)
     c = coarse(strip, u0, u1)
     left, right = refine_lr(strip, u0, c.center, c.width)
     top, bottom = refine_tb(strip, u0, left.mid, right.mid, C.FRAME_TOP, C.FRAME_BOTTOM, C.TB_RANGE_SOLO)
@@ -96,6 +96,7 @@ def _analyze(path: Path, gray: np.ndarray) -> FrameAnalysis:
         coarse_margin=c.margin,
         box0=FrameBox(left, right, top, bottom),
         film=film,
+        film_mid=film_mid,
         gaps=gap_widths(strip, u0, _seen(film, visible), left, right),
     )
 
@@ -122,7 +123,7 @@ def decide(a: FrameAnalysis, roll: RollValues, s: FrameSettings) -> FrameDecisio
     measured = left, right
     left, right, conf, reasons, clash = _settle_lr(left, right, c.center, roll, ways)
     review = [WEAK_EDGES] if conf is Confidence.REVIEW else []
-    left, right, inferred, doubts = _settle_film_end(left, right, roll.width, a.film)
+    left, right, inferred, doubts = _settle_film_end(left, right, roll.width, a.film, a.film_mid)
     if inferred:
         conf, reasons = Confidence.ESTIMATED, inferred
     review += doubts
@@ -328,7 +329,7 @@ class _Gap:
             if e.source is EdgeSource.INFERRED:  # 多くても片側だけ
                 found, seen, disputed = self._beside_neighbor(self._starts(e, sides[-sign], sign), sign)
                 if not seen:
-                    away = found is not None and abs(found.mid - e.mid) > C.PAIR_OWN_TOL
+                    away = found is not None and abs(found.mid - e.mid) > C.PAIR_OWN_TOL + C.TIE
                     return left, right, False, OWN_LINE if away else None
                 guesses = _guesses(sides[-sign], sign, self.roll, self.ways)
                 if not manual and min(abs(found.mid - x) for x in guesses) > C.WEAK_WIDTH:
@@ -393,20 +394,21 @@ class _Gap:
 
 
 def _settle_film_end(left: EdgeCurve, right: EdgeCurve, width: float, film: tuple[float, float],
-                     ) -> tuple[EdgeCurve, EdgeCurve, list[str], list[str]]:
+                     film_mid: tuple[float, float] | None = None) -> tuple[EdgeCurve, EdgeCurve, list[str], list[str]]:
     """切り口と重なる縁を、反対側の縁とコマ長から決める。(左, 右, 推定した理由, 要確認の理由)
 
     切り口より外は塗りつぶしてあるので、重なった縁は見えない。切り口から離れて測れている縁は置き換えない
     (フォルダの中にコマ長の違うコマがあると、推定の方が外れるため)。
     切り口のある側の縁を確かめられないまま、その側や反対側を推定した枠は、要確認にする
     """
-    sides = ((left, right, -1, film), (right, left, 1, film[::-1]))
+    film_mid = film_mid or film
+    sides = ((left, right, -1, film, film_mid[0]), (right, left, 1, film[::-1], film_mid[1]))
     settled, inferred, doubts = [left, right], [], []
 
     def clear(e, sign, limit):  # 切り口に邪魔されずに測れている
         return e.source is EdgeSource.MEASURED and sign * (limit - e.mid) > C.END_BLUR
 
-    for i, (e, other, sign, (limit, far_limit)) in enumerate(sides):
+    for i, (e, other, sign, (limit, far_limit), mid_limit) in enumerate(sides):
         if other.source is not EdgeSource.MEASURED or other.score < C.STRONG:
             continue
         expected = other.mid + sign * width
@@ -427,6 +429,10 @@ def _settle_film_end(left: EdgeCurve, right: EdgeCurve, width: float, film: tupl
             u = limit + sign * min(max(over, -C.END_RIM), 0.0)
             settled[i] = EdgeCurve(u + other.bow, 0.0, -other.bow, e.score, EdgeSource.INFERRED)
             inferred.append(LEFT_AT_END if sign < 0 else RIGHT_AT_END)
+            seen = (e.source is EdgeSource.MEASURED and e.score >= C.WEAK and abs(e.mid - expected) < C.END_NEAR)
+            if sign * (mid_limit - expected) >= C.END_BLUR and not seen:
+                # 傾いた切り口。最も内側の位置では近く見えても、中央では推定した位置まで縁が見えるはず
+                doubts.append(END_HIDDEN)
     for e, far_limit in zip(settled, film[::-1]):  # もとにした縁が本物でなく、本物は切り口に隠れているかもしれない
         if e.source is EdgeSource.INFERRED and np.isfinite(far_limit):
             doubts.append(END_HIDDEN)

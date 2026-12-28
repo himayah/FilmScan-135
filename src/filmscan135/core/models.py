@@ -108,6 +108,7 @@ class FrameAnalysis:
     error: str | None = None  # 画面に出す文言。詳しい理由はログに残す
     film: tuple[float, float] = (-np.inf, np.inf)  # フィルムのある長手方向の範囲。±inf=その側に切り口が写っていない
     gaps: tuple[float, ...] = ()  # 隣のコマとの間の幅。両側の縁がはっきり測れた所だけ
+    film_mid: tuple[float, float] = (-np.inf, np.inf)  # film と同じ範囲を、コマの高さの中央で。切り口が傾くと違う
 
 
 @dataclass(frozen=True)

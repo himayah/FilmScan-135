@@ -78,7 +78,7 @@ def is_disputed(strip: np.ndarray, u0: float, at: float, sign: int, e: EdgeCurve
     """refine_pair が at の周りで隣のコマの縁から決めた縁 e と違う所に、このコマ自身の縁らしい線があるか"""
     step, t = _lr_steps(strip)
     own = _refine(sign * step, at, u0, t, C.PAIR_RANGE, C.LR_TILT, C.LR_BOW)
-    return own.score >= C.WEAK and abs(own.mid - e.mid) > C.PAIR_OWN_TOL
+    return own.score >= C.WEAK and abs(own.mid - e.mid) > C.PAIR_OWN_TOL + C.TIE
 
 
 def darkness(strip: np.ndarray, u0: float, u1: float, seen: tuple[float, float], width: float,

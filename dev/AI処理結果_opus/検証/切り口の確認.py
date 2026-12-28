@@ -14,8 +14,8 @@ stem = lambda r: Path(r["path"]).stem
 mid = lambda e, k: e[k]["pos"] + e[k]["bow"]
 def first(a):   # 帯は大きいので、プロセス間で渡さずファイルに置く
     d, p = a; r = m.pass1(p); (Path(d) / p.stem).write_bytes(pickle.dumps(r)); return {k: v for k, v in r.items() if k != "L"}
-def judge(L, r, film, ro):
-    c = m.coarse(L, r["u0"], r["u1"]); return m.decide(L, r["u0"], r["u1"], c, ro, None, dict(r["info"], film=film))
+def judge(L, r, film, film_mid, ro):
+    c = m.coarse(L, r["u0"], r["u1"]); return m.decide(L, r["u0"], r["u1"], c, ro, None, dict(r["info"], film=film, film_mid=film_mid))
 def one(a):
     d, n, ro, before, turn = a; r = pickle.loads((Path(d) / n).read_bytes()); L = r["L"].astype(np.float32); x = m.decide(L, r["u0"], r["u1"], r["c0"], ro, None, r["info"]); out = []
     if x["conf"] != "HIGH": return out
@@ -26,7 +26,7 @@ def one(a):
             sl = SLANT * ((i + turn) % 2); o = sg * (u[None] - t[k]) - q - sl * v[:, None]                       # 切り口から外への距離
             if (o[len(o) // 2] > 0).sum() < .5 * S: continue                                                       # 切り口の外がほとんど写らない
             C = np.where(L < 1.2, L, np.where(o > 0, light, L - .1 * ((o > -.12) & (o <= 0)))).astype(np.float32); goal = dict(t); goal[k] += sg * min(q - sl, 0)
-            X, film = (C, m.WHOLE) if before else m.film_ends(C, r["u0"], r["info"]["vis"]); y = judge(X, r, film, ro)
+            X, film, fm = (C, m.WHOLE, m.WHOLE) if before else m.film_ends(C, r["u0"], r["info"]["vis"]); y = judge(X, r, film, fm, ro)
             out.append((q, n, y["conf"], max(abs(mid(y["edges"], j) - goal[j]) for j in "LR"), before or tuple(np.isfinite(film)) == (k == "L", k == "R")))
     return out
 if __name__ == "__main__":

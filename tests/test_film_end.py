@@ -3,6 +3,7 @@
 import logging
 from dataclasses import replace
 
+import cv2
 import numpy as np
 import pytest
 import synth
@@ -73,7 +74,7 @@ def test_end_looks_like_a_perfect_edge(side):
 
 def test_strip_without_an_end_is_not_touched():
     s = ln_strip(Film(light=LIGHT))
-    covered, film = cover_film_ends(s, -29.0, (-29.0, 29.0))
+    covered, film, _ = cover_film_ends(s, -29.0, (-29.0, 29.0))
     assert covered is s and film == WHOLE
 
 
@@ -85,7 +86,7 @@ def at_border(side, distance, lit):
 
 
 @pytest.mark.parametrize("side", SIDES)
-@pytest.mark.parametrize("lit", [0.075, 0.15, 0.275])
+@pytest.mark.parametrize("lit", [0.05, 0.075, 0.15, 0.275])
 @pytest.mark.parametrize("distance", [0.2, 0.35, 0.5])
 def test_short_light_at_the_border_of_the_photo(reference, side, lit, distance):
     """写真の端で切れた透過光は、短くても切り口の外。見落とすと、切り口をコマの縁と間違える"""
@@ -95,8 +96,8 @@ def test_short_light_at_the_border_of_the_photo(reference, side, lit, distance):
     assert near == pytest.approx(f.ends[0 if side < 0 else 1], abs=0.05) and np.isinf(far)
     d = decide(a, ROLL, FrameSettings())
     assert d.confidence is REVIEW or lr_errors(d, f).max() < 0.2
-    strip, film = reference.film_ends(ln_strip(f), f.u[0], f.u)
-    assert film == pytest.approx(a.film)
+    strip, film, mid = reference.film_ends(ln_strip(f), f.u[0], f.u)
+    assert film == pytest.approx(a.film) and mid == pytest.approx(a.film_mid)
     np.testing.assert_allclose(strip, a.strip, atol=0.01)
 
 
@@ -106,7 +107,7 @@ def test_short_light_is_not_an_end(where):
     strip = ln_strip(f)
     n = strip.shape[1]
     strip[:, slice(n - 40, n - 30) if where == "端から離れている" else slice(n - 1, n)] = strip.max()
-    covered, film = cover_film_ends(strip, f.u[0], f.u)
+    covered, film, _ = cover_film_ends(strip, f.u[0], f.u)
     assert film == WHOLE and covered is strip
 
 
@@ -304,17 +305,138 @@ def test_same_as_reference(reference, side, distance):
         f = cut_film(side, distance, slant=float(g.uniform(-0.3, 0.3)), center=float(g.uniform(-2, 2)),
                      density=float(g.choice([0.06, 0.12, 0.6])), **steps)
         s = ln_strip(f)
-        strip, film = cover_film_ends(s, f.u[0], f.u)
-        ref_strip, ref_film = reference.film_ends(s, f.u[0], f.u)
-        assert np.array_equal(strip, ref_strip) and film == ref_film
+        strip, film, film_mid = cover_film_ends(s, f.u[0], f.u)
+        ref_strip, ref_film, ref_mid = reference.film_ends(s, f.u[0], f.u)
+        assert np.array_equal(strip, ref_strip) and film == ref_film and film_mid == ref_mid
         a = analysis(f)
         roll = replace(ROLL, phi=f.center % C.PITCH, width=f.width + longer)
         d = decide(a, roll, FrameSettings())
         r = reference.decide(a.strip.astype(np.float32), *f.u, dict(c=a.coarse_c),
                              dict(phi=roll.phi, W=roll.width, T=roll.top, B=roll.bottom, n=roll.n_frames,
                                   W_sd=roll.width_sd, phi_sd=roll.phase_sd, gap=roll.gap),
-                             info=dict(vis=f.u, film=a.film, rms=0.01, shear=0.2))
+                             info=dict(vis=f.u, film=a.film, film_mid=a.film_mid, rms=0.01, shear=0.2))
         assert (d.confidence.name, " / ".join(d.reasons) or "四辺とも整合") == (r["conf"], r["why"].split("(0.")[0]), f
         for k, e in zip("LR", (d.box.left, d.box.right)):
             q = r["edges"][k]
             assert (e.pos, e.tilt, e.bow, e.score) == pytest.approx((q["pos"], q["tilt"], q["bow"], q["s"]), abs=1e-6)
+
+
+def compare_with_reference(reference, f, strip, a, d, roll):
+    """切り口の位置(最も内側と中央)、確信度、理由、左右の辺が、参照実装と同じ"""
+    _, film, mid = reference.film_ends(strip, f.u[0], f.u)
+    assert film == pytest.approx(a.film) and mid == pytest.approx(a.film_mid)
+    q = reference.decide(a.strip.astype(np.float32), *f.u, dict(c=a.coarse_c),
+                         dict(phi=roll.phi, W=roll.width, T=roll.top, B=roll.bottom, n=roll.n_frames,
+                              W_sd=roll.width_sd, phi_sd=roll.phase_sd, gap=roll.gap),
+                         info=dict(vis=f.u, film=a.film, film_mid=a.film_mid, rms=0.01, shear=0.2))
+    assert (d.confidence.name, " / ".join(d.reasons) or "四辺とも整合") == (q["conf"], q["why"].split("(0.")[0])
+    for k, e in zip("LR", (d.box.left, d.box.right)):
+        v = q["edges"][k]
+        assert (e.pos, e.tilt, e.bow, e.score) == pytest.approx((v["pos"], v["tilt"], v["bow"], v["s"]), abs=1e-6)
+
+
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("lit", [0.1, 0.15, 0.2])
+@pytest.mark.parametrize("slant", [-0.35, -0.2, 0.2, 0.35])
+def test_tilted_end_at_the_border_of_the_photo(reference, side, lit, slant):
+    """傾いた切り口は、写真の端では高さの一部にしか写らない。それでも、確認なしで切り口を縁にしない"""
+    f = replace(at_border(side, 0.4, lit), slant=slant)
+    strip = cv2.GaussianBlur(ln_strip(f), (0, 0), 2, borderType=cv2.BORDER_REPLICATE)  # 実写の縁のぼけ
+    a = analysis(f, strip=strip)
+    d = decide(a, ROLL, FrameSettings())
+    assert d.confidence is REVIEW or lr_errors(d, f).max() < 0.2
+    compare_with_reference(reference, f, strip, a, d, ROLL)
+
+
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("slant", [-0.35, -0.2, -0.1, 0.1, 0.2, 0.35])
+def test_longer_frame_with_a_tilted_end(reference, side, slant):
+    """切り口が傾くと、最も内側の位置は推定した位置に近く見える。中央で離れていれば、縁は隠れている"""
+    f = cut_film(side, 0.0, slant=slant)
+    f = replace(f, width=f.width + 0.5, ends=(f.center - f.width / 2 - 0.25, np.inf) if side < 0
+                else (-np.inf, f.center + f.width / 2 + 0.25))
+    roll = replace(ROLL, width=f.width - 0.5)
+    a = analysis(f)
+    d = decide(a, roll, FrameSettings())
+    assert d.confidence is REVIEW or lr_errors(d, f).max() < 0.3
+    compare_with_reference(reference, f, ln_strip(f), a, d, roll)
+
+
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("lit", [0.2, 0.4, 0.8, 2.0])
+@pytest.mark.parametrize("dark", [20, 70, 100])
+def test_light_box_ends_beside_the_film_end(reference, side, lit, dark):
+    """切り口のすぐ先でライトボックスが途切れても、暗い所を透過光の当てはめに混ぜず、短い透過光も見落とさない"""
+    f = cut_film(side, 0.8, lit=lit)
+    strip = ln_strip(f)
+    strip[strip < np.log(40.0)] += np.float32(np.log(dark / 20.0))  # ライトボックスの外の明るさを変える
+    a = analysis(f, strip=strip)
+    assert a.film[side > 0] == pytest.approx(f.ends[side > 0], abs=0.1) and np.isinf(a.film[side < 0])
+    d = decide(a, ROLL, FrameSettings())
+    assert lr_errors(d, f).max() < 0.1
+    compare_with_reference(reference, f, strip, a, d, ROLL)
+
+
+def blurred(strip, sigma):
+    """明るさのままで(対数をとる前に)ぼかした帯"""
+    return np.log(cv2.GaussianBlur(np.exp(strip), (0, 0), sigma, borderType=cv2.BORDER_REPLICATE)).astype(np.float32)
+
+
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("lit, sigma", [(0.25, 1), (0.25, 2), (0.4, 1), (0.4, 2), (0.4, 3), (0.8, 3)])
+@pytest.mark.parametrize("distance, slant", [(0.4, 0.0), (0.7, 0.0), (0.7, 0.2)])
+def test_blurred_end_of_the_light_box(reference, side, lit, sigma, distance, slant):
+    """ライトボックスの端がぼけていても、その手前の短い透過光を見落とさず、切り口を縁にしない"""
+    f = cut_film(side, distance, lit=lit, slant=slant)
+    strip = blurred(ln_strip(f), sigma)
+    a = analysis(f, strip=strip)
+    assert a.film_mid[side > 0] == pytest.approx(f.ends[side > 0], abs=0.15) and np.isinf(a.film[side < 0])
+    d = decide(a, ROLL, FrameSettings())
+    assert lr_errors(d, f).max() < 0.15
+    compare_with_reference(reference, f, strip, a, d, ROLL)
+
+
+def in_the_gap(f, side, rows, light=0.45):
+    """side 側の、隣のコマとの間を、rows の行だけ反射で明るくした帯"""
+    strip = ln_strip(f)
+    h, n = strip.shape
+    x = side * (f.u[0] + (np.arange(n) + 0.5) / 40 - f.center) - f.width / 2
+    strip[np.ix_(rows(-4.5 + (np.arange(h) + 0.5) / 40), (x > 0) & (x < 1.1))] = np.log(140.0) + light
+    return strip
+
+
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("density", [0.6, 1.2])
+def test_dense_neighbor_is_not_the_end_of_the_light_box(reference, side, density):
+    """濃い隣のコマは未露光部より暗いが、送り穴の列は明るい。コマの間の反射を、切り口の外とみなさない"""
+    f = Film(light=LIGHT, density=density)
+    strip = in_the_gap(f, side, lambda v: v > 10)  # コマの高さの約7割
+    for beyond in (0.5, 1.5, np.inf):  # 写真が隣のコマのすぐ先で終わり、次の送り穴が写っていないときも
+        edge = f.center + side * (f.width / 2 + 1.1 + beyond)
+        visible = (max(edge, f.u[0]), f.u[1]) if side < 0 else (f.u[0], min(edge, f.u[1]))
+        covered, film, _ = cover_film_ends(strip, f.u[0], visible)
+        assert film == WHOLE and covered is strip
+        assert reference.film_ends(strip, f.u[0], visible)[1] == WHOLE
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_patchy_reflection_at_the_border_of_the_photo(reference, side):
+    """写真の端がコマの間にあるとき、まだらな反射を、傾いた切り口とみなさない"""
+    f = Film(light=LIGHT)
+    strip = in_the_gap(f, side, lambda v: (v > 6) & (v % 1.5 < 1.1))
+    edge = f.center + side * (f.width / 2 + 0.3)
+    visible = (edge, f.u[1]) if side < 0 else (f.u[0], edge)
+    covered, film, _ = cover_film_ends(strip, f.u[0], visible)
+    assert film == WHOLE and covered is strip
+    assert reference.film_ends(strip, f.u[0], visible)[1] == WHOLE
+
+
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("slant", [-0.3, -0.25, 0.25, 0.3])
+def test_tilted_end_beside_a_visible_edge(reference, side, slant):
+    """切り口が傾いていても、推定した位置に縁が測れていれば、隠れてはいない"""
+    f = cut_film(side, 0.45, slant=slant)
+    a = analysis(f)
+    d = decide(a, ROLL, FrameSettings())
+    assert d.confidence is not REVIEW and lr_errors(d, f).max() < 0.1
+    compare_with_reference(reference, f, ln_strip(f), a, d, ROLL)

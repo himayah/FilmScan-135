@@ -49,7 +49,8 @@ def pause(ms: int = 0) -> None:
     loop.exec()
 
 
-def wait(ready: Callable[[], object], seconds: float = 20) -> None:
+def wait(ready: Callable[[], object], seconds: float = 90) -> None:
+    """seconds は、ほかのテストと同時に流して遅くなっても足りる長さ。条件が満たされれば、すぐ戻る"""
     end = time.monotonic() + seconds
     while not ready():
         assert time.monotonic() < end, "待っても終わらない"
@@ -62,7 +63,7 @@ def make_photos(folder: Path) -> dict:
 
     def make(name: str):
         img = render(SCENES[name]) if name in SCENES else np.full((1300, 1920), 90, np.uint8)
-        cv2.imwrite(str(folder / name), img)
+        cv2.imencode(".png", img)[1].tofile(folder / name)  # imwrite は、日本語を含む場所に書けない
         return analyze(folder / name)
 
     with ThreadPoolExecutor(4) as ex:
