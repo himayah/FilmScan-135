@@ -342,6 +342,135 @@ def test_failed_decision_is_shown_as_review(w, monkeypatch):
     assert s.category(HIGH1) is Category.MANUAL and "要確認 3" in w.count.text()
 
 
+def test_failed_candidates_are_not_tried_again_and_again(w, monkeypatch):
+    s, tried, real = show(w, HIGH1), [], roll_session.decide
+
+    def fail(a, roll, settings):
+        tried.append((a.frame_id, settings.center_px))
+        if len(tried) > 50:  # 繰り返しているときに、いつまでも終わらないのを防ぐ
+            return real(a, roll, settings)
+        raise MemoryError("一時的な失敗")
+
+    with monkeypatch.context() as m:
+        m.setattr(roll_session, "decide", fail)
+        show(w, HIGH4)
+        w.controller.set_tone(None, gamma=1.5)  # 関係のない操作でも、頼み直さない
+        settle(w)
+        assert len(tried) == len(set(tried)) == len(s.jobs(HIGH4)) > 2
+    show(w, HIGH1)
+    show(w, HIGH4)  # 開き直すと、もう一度計算する
+    assert not s.jobs(HIGH4)
+
+
+def test_old_decisions_do_not_pile_up(w, monkeypatch):
+    """コマを続けて送っても、通り過ぎたコマの計算を待たずに、今のコマを計算する"""
+    s = show(w, NOHOLE)
+    gate, real, started = threading.Event(), roll_session.decide, []
+
+    def decide(a, *rest):
+        started.append(a.frame_id)
+        gate.wait(20)
+        return real(a, *rest)
+
+    monkeypatch.setattr(roll_session, "decide", decide)
+    for name in (HIGH1, WEAK1, HIGH2, WEAK2, HIGH3):
+        w.controller.open(name)
+    w.controller.move(s.position(HIGH3) + 0.8)  # 動かした位置は、候補より先
+    here = s.settings(HIGH3).center_px
+    w.controller.open(HIGH4)
+    assert s.is_pending(HIGH3) and s.settings(HIGH3).center_px == here
+    gate.set()
+    settle(w)
+    assert started[:2] == [HIGH1] * 2 and started[2] == HIGH3 and set(started[3:]) == {HIGH4}
+    assert not s.jobs(HIGH4) and not s.is_pending(HIGH3) and s.jobs(WEAK1)
+
+
+def test_waiting_frame_on_the_screen_comes_first(w, monkeypatch):
+    """再判定を待つコマがいくつかあれば、開いているコマから計算する"""
+    s = show(w, NOHOLE)
+    gate, real, started = threading.Semaphore(0), roll_session.decide, []
+
+    def decide(a, *rest):
+        started.append(a.frame_id)
+        gate.acquire(timeout=20)
+        return real(a, *rest)
+
+    monkeypatch.setattr(roll_session, "decide", decide)
+    w.controller.open(HIGH1)
+    for name in (HIGH2, HIGH3):  # フォルダでの順番は、HIGH2 が先
+        w.controller.open(name)
+        w.controller.move(s.position(name) + 0.8)
+    wait(lambda: len(started) == 2)
+    gate.release()  # 1つだけ終わらせると、次の1つが始まる
+    wait(lambda: len(started) == 3)
+    assert started == [HIGH1, HIGH1, HIGH3] and s.is_pending(HIGH2)
+    gate.release(100)
+    settle(w)
+    assert not s.is_pending(HIGH2) and not s.is_pending(HIGH3)
+
+
+class Held:
+    """コマ name の center の再判定を、最初の1回だけ、開けるまで止めておく"""
+
+    def __init__(self, monkeypatch, name, center, fail=False):
+        self.open, self.rolls = threading.Event(), []  # rolls は、頼まれたときのロール値
+        real = roll_session.decide
+
+        def decide(a, roll, settings):
+            if (a.frame_id, settings.center_px) == (name, center):
+                self.rolls.append(roll)
+                if len(self.rolls) == 1:
+                    self.open.wait(20)
+                    if fail:
+                        raise MemoryError("一時的な失敗")
+            return real(a, roll, settings)
+
+        monkeypatch.setattr(roll_session, "decide", decide)
+
+
+def test_decision_with_the_old_roll_is_asked_again(opener, workers, folder, monkeypatch):
+    """中止した解析を再開した後で、前のロール値の再判定が返る。捨てて、同じ位置を新しいロール値で計算し直す"""
+    gate = threading.Event()
+    workers.before_analysis = lambda name: name == HIGH3 and gate.wait(20)
+    w = opener()
+    w.open_folder(folder)
+    c = w.controller
+    wait(lambda: c.progress == (6, 8))
+    w.stop.click()
+    gate.set()
+    settle(w)
+    s = c.session
+    held = Held(monkeypatch, HIGH1, s.jobs(HIGH1)[0].center)
+    c.open(HIGH1)
+    wait(lambda: held.rolls and len(s.jobs(HIGH1)) == 1)  # ほかの候補は終わった
+    w.resume.click()
+    wait(lambda: s.ready and not s.not_analyzed and len(s.jobs(HIGH1)) == 1)
+    assert held.rolls[0] is not s.roll and len(held.rolls) == 1
+    held.open.set()
+    wait(lambda: not s.jobs(HIGH1))
+    assert len(held.rolls) == 2 and held.rolls[1] is s.roll
+
+
+def test_failure_in_the_closed_folder_is_forgotten(opener, folder, monkeypatch):
+    """フォルダを開き直した後で、前の計算の失敗が返る。同じコマの同じ位置でも、今のフォルダの失敗とみなさない"""
+    w = opener(folder)
+    c = w.controller
+    last = c.session.jobs(HIGH1)[-1].center
+    held = Held(monkeypatch, HIGH1, last, fail=True)
+    c.open(HIGH1)
+    wait(lambda: held.rolls and len(c.session.jobs(HIGH1)) == 1)
+    w.open_folder(folder)
+    settle(w)
+    s = c.session
+    first = Held(monkeypatch, HIGH1, s.jobs(HIGH1)[0].center)  # 前の失敗が返るまで、最後の候補の順番が来ないようにする
+    c.open(HIGH1)
+    wait(lambda: first.rolls)
+    held.open.set()
+    pause(300)
+    first.open.set()
+    wait(lambda: not s.jobs(HIGH1))
+
+
 # ---------------------------------------------------------------- 帯の上の操作
 
 

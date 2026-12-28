@@ -327,6 +327,8 @@ def test_cli_log(roll_folder, tmp_path, local_data, capfd):
     assert cli.main([str(roll_folder), "--out", str(tmp_path / "out"), "--jobs", "2"]) == 1
     text = (local_data / "logs" / "filmscan135.log").read_text("utf-8")
     assert "IMG_1.png 孔" in text and "IMG_11.png 解析に失敗: 送り穴の候補が足りない" in text and "書き出しを始める 3コマ" in text
+    found = [line.split(" LatticeInfo(")[0].split()[-1] for line in text.splitlines() if " LatticeInfo(" in line]
+    assert sorted(found) == [f"IMG_{i}.png" for i in (1, 10, 2, 3)]  # 子プロセスの INFO の記録も、1回ずつ残る
     assert logging.getLogger().handlers == before and capfd.readouterr().err == ""
 
 

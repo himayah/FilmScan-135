@@ -130,7 +130,6 @@ class DisplayStrip:
     """階調の決定とプレビューに使う帯。40px/mm、範囲は FrameAnalysis.strip と同じ"""
 
     u0: float
-    u1: float
     ln_lum: np.ndarray  # ln(線形輝度) float32。写真の外は -20
     rgb: np.ndarray  # ネガの表示用 uint8
     film: tuple[float, float] = (-np.inf, np.inf)  # FrameAnalysis.film と同じ

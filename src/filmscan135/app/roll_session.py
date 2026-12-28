@@ -122,7 +122,12 @@ class DecideJob:
 
 
 def _decide(strips: StripStore, a: FrameAnalysis, roll: RollValues, center: Center | None) -> FrameDecision | None:
-    """計算に失敗したら None。メモリ不足など一時的なことがあるので、判定の結果(FAILED)とは区別する"""
+    """計算に失敗したら None。メモリ不足など一時的なことがあるので、判定の結果(FAILED)とは区別する。
+
+    フォルダを閉じた後も None。結果は使われないので、残りのコマに時間をかけない
+    """
+    if strips.closed:
+        return None
     try:
         return decide(strips.load(a), roll, FrameSettings(center_px=center))
     except Exception:  # 1コマの失敗で、ほかのコマの処理を止めない

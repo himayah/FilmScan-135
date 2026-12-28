@@ -76,6 +76,7 @@ def analyze(path: Path) -> FrameAnalysis:
 
 def _analyze(path: Path, gray: np.ndarray) -> FrameAnalysis:
     m, info = fit_lattice(gray)
+    log.info("%s %s", path.name, info)
     u0, u1 = u_range(m, gray.shape)
     visible = visible_range(m, gray.shape)
     strip, film, film_mid = cover_film_ends(detection_strip(gray, m, u0, u1), u0, visible)
@@ -394,14 +395,13 @@ class _Gap:
 
 
 def _settle_film_end(left: EdgeCurve, right: EdgeCurve, width: float, film: tuple[float, float],
-                     film_mid: tuple[float, float] | None = None) -> tuple[EdgeCurve, EdgeCurve, list[str], list[str]]:
+                     film_mid: tuple[float, float]) -> tuple[EdgeCurve, EdgeCurve, list[str], list[str]]:
     """切り口と重なる縁を、反対側の縁とコマ長から決める。(左, 右, 推定した理由, 要確認の理由)
 
     切り口より外は塗りつぶしてあるので、重なった縁は見えない。切り口から離れて測れている縁は置き換えない
     (フォルダの中にコマ長の違うコマがあると、推定の方が外れるため)。
     切り口のある側の縁を確かめられないまま、その側や反対側を推定した枠は、要確認にする
     """
-    film_mid = film_mid or film
     sides = ((left, right, -1, film, film_mid[0]), (right, left, 1, film[::-1], film_mid[1]))
     settled, inferred, doubts = [left, right], [], []
 

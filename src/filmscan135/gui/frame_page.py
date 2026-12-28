@@ -7,7 +7,7 @@ from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QApplication, QSizePolicy, QSplitter, QVBoxLayout, QWidget
 
 from ..app.roll_session import Category
-from ..imaging import constants as C
+from ..imaging.strip import cut_size
 from . import theme
 from .controller import Controller, FrameView, Show
 from .frame_list import FrameList
@@ -147,9 +147,7 @@ class FramePage(QSplitter):
         v = self._view
         if v is None or v.box is None or not self.result.isVisible():
             return
-        width, height = v.box.right.pos - v.box.left.pos, v.box.bottom.pos - v.box.top.pos
-        if v.perforation:
-            height = C.ROW_GAP + 2 * C.EDGE
+        width, height = cut_size(v.box, v.perforation)
         area = self.result.area
         w, h = (area.height(), area.width()) if self._controller.session.turns(v.name) % 2 else (area.width(), area.height())
         self._controller.pictures.set_size(min(w, h * width / height) * self.devicePixelRatioF())

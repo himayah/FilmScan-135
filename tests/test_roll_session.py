@@ -309,6 +309,15 @@ def test_strips_in_files(folder, analyses, monkeypatch, local_data):
     s.close()
 
 
+def test_closed_folder_is_not_computed(folder, analyses, monkeypatch):
+    """帯をメモリに置いていても、閉じたフォルダの残りの計算に時間をかけない"""
+    s = opened(folder, analyses)
+    settling, deciding, calls = s.settle_job(), s.jobs(HIGH1)[0], []
+    monkeypatch.setattr(roll_session, "decide", lambda *a: calls.append(a))
+    s.close()
+    assert deciding.run() is None and settling.run() and not calls
+
+
 # ---------------------------------------------------------------- 操作(4.2の表)
 
 

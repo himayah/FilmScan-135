@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass
 
 import cv2
@@ -14,8 +13,6 @@ import numpy as np
 from ..core.exceptions import LatticeError
 from ..core.models import FilmMap, LatticeInfo
 from . import constants as C
-
-log = logging.getLogger(__name__)
 
 _S = C.STRIP_PPM
 _NO_LIMIT = (-np.inf, np.inf)
@@ -366,7 +363,6 @@ def fit_lattice(gray: np.ndarray) -> tuple[FilmMap, LatticeInfo]:
     )
     if not np.isfinite([info.rms_h_mm, info.rms_mm, info.px_per_mm, info.shear_deg]).all():
         raise LatticeError("格子の計算が発散した")
-    log.debug("格子 縮尺%g 片側の列だけ=%s %s", c.scale, c.single_side is not None, info)
     return m, info
 
 

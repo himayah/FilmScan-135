@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from enum import Enum, auto
+from itertools import chain
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -18,11 +19,11 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from ..app.batch import ContactSheet, ExportJob, ExportResult, Workers
 from ..app.roll_session import Category, DecideJob, RollSession, SettleJob, Settled
 from ..core.exceptions import FilmScanError, SettingsSaveError
-from ..core.models import FrameAnalysis, FrameBox, RollSettings, ToneSettings
-from ..imaging import constants as C
+from ..core.models import FrameAnalysis, FrameBox, FrameDecision, RollSettings, ToneSettings
 from ..imaging.pipeline import move_edges
 from ..imaging.render import outside_photo, valid_quad
 from ..imaging.roll import mixed_film
+from ..imaging.strip import cut_size
 from . import strings
 from .pictures import Pictures
 from .workers import Batch, Pool
@@ -30,6 +31,8 @@ from .workers import Batch, Pool
 log = logging.getLogger(__name__)
 
 SAVE_DELAY = 1000  # 最後の変更から保存するまで [ミリ秒]
+
+Key = tuple[str, tuple[float, float]]  # 再判定するコマの名前と位置
 
 
 class Show(Enum):
@@ -100,7 +103,8 @@ class Controller(QObject):
         self._workers = workers
         self._decisions = Pool(2, self)
         self._batch = Batch(self)
-        self._asked: set[tuple[str, tuple[float, float]]] = set()
+        self._asked: set[Key] = set()  # 計算している再判定
+        self._failed: set[Key] = set()  # 計算に失敗した候補。コマを開き直すまで、頼み直さない
         self._gesture: object = None  # 辺を動かしているドラッグ
         self._edge_from = 0.0  # そのドラッグを始めたときの、辺の調整
         self._closed_notices: set[str] = set()
@@ -147,7 +151,7 @@ class Controller(QObject):
 
     def _enter(self, start: bool = True) -> None:
         self.filter = None
-        self._asked.clear()
+        self._asked, self._failed = set(), set()  # 前のものは、まだ計算しているものが持っている
         self.pictures.reset(self.session)
         if self.current is not None:
             self.pictures.open(self.current)
@@ -202,7 +206,7 @@ class Controller(QObject):
             return
         self.stopping = False
         self.progress_changed.emit()
-        self._ask_current()
+        self._failed.clear()
         self._after()
         n, left = s.counts()[Category.REVIEW], len(s.not_analyzed)
         self.message.emit((f"解析を中止しました。残りは {left}コマです。" if left else "解析が終わりました。")
@@ -231,29 +235,43 @@ class Controller(QObject):
 
     # ------------------------------------------------------------ 再判定
 
-    def _ask(self, jobs: Iterable[DecideJob]) -> None:
-        s = self.session
-        for job in jobs:
-            key = job.analysis.frame_id, job.center
-            if key not in self._asked:
-                self._asked.add(key)
-                self._decisions.submit(job.run, lambda d, ex, job=job, key=key: self._decided(s, job, key, d))
+    def _ask(self) -> None:
+        """足りない再判定を頼む。スレッドの数だけにして、空くたびにその時の状態から選び直す。
 
-    def _ask_current(self) -> None:
-        if self.current is not None:
-            self._ask(self.session.jobs(self.current))
+        まとめて頼むと、コマを続けて送ったときに古い計算がたまり、今のコマの順番がなかなか来ない
+        """
+        while len(self._asked) < self._decisions.threads and (job := self._next_job()):
+            self._start(job)
 
-    def _decided(self, s: RollSession, job: DecideJob, key: tuple, d) -> None:
-        if self.session is not s or not s.finish_decision(job, d):
-            return
-        self._asked.discard(key)
-        self._after()
+    def _next_job(self) -> DecideJob | None:
+        """今の位置の判定を待っているコマ(開いているコマが先)、続けて、開いているコマの候補"""
+        s, name = self.session, self.current
+        waiting = sorted(s.pending_jobs(), key=lambda j: j.analysis.frame_id != name)
+        ahead = (j for j in (s.jobs(name) if name is not None else ()) if _key(j) not in self._failed)
+        return next((j for j in chain(waiting, ahead) if _key(j) not in self._asked), None)
+
+    def _start(self, job: DecideJob) -> None:
+        s, asked, key = self.session, self._asked, _key(job)
+        asked.add(key)
+
+        def done(d: FrameDecision | None, _: Exception | None) -> None:
+            if asked is not self._asked:  # 別のフォルダを開いた、または解析し直した
+                return
+            asked.discard(key)
+            if not s.finish_decision(job, d):  # 解析を再開して、ロール値が変わった
+                self._ask()
+                return
+            if d is None:
+                self._failed.add(key)
+            self._after()
+
+        self._decisions.submit(job.run, done)
 
     # ------------------------------------------------------------ 状態を変えた後
 
     def _after(self) -> None:
         s = self.session
-        self._ask(s.pending_jobs())
+        self._ask()
         if s.needs_save and not self._save_timer.isActive():
             self._save_timer.start()
         self.pictures.refresh()
@@ -289,7 +307,8 @@ class Controller(QObject):
             self.filter = None
         if name != self.current:
             self.current = name
-            self._ask_current()
+            self._failed.clear()
+            self._ask()
         self.pictures.open(name)
         self.frames_changed.emit()
 
@@ -427,8 +446,8 @@ class Controller(QObject):
 
     def _restored(self, names: list[str]) -> None:
         if names:
+            self._failed.clear()
             self._did(True)
-            self._ask_current()
             self.restored.emit(names)
 
     # ------------------------------------------------------------ 書き出し
@@ -542,6 +561,10 @@ class Controller(QObject):
         return strings.some([self.title(n) for n in names])
 
 
+def _key(job: DecideJob) -> Key:
+    return job.analysis.frame_id, job.center
+
+
 def _reason(error: Exception) -> str:
     return error.user_message if isinstance(error, FilmScanError) else FilmScanError.user_message
 
@@ -550,6 +573,5 @@ def _info(a: FrameAnalysis | None, box: FrameBox | None, perforation: bool) -> s
     """切り出す大きさと、送り穴の数"""
     if box is None or a is None or a.lattice is None:
         return ""
-    width = box.right.pos - box.left.pos - 2 * C.INSET
-    height = C.ROW_GAP + 2 * C.EDGE if perforation else box.bottom.pos - box.top.pos - 2 * C.INSET
+    width, height = cut_size(box, perforation)
     return f"切り出し {width:.2f} × {height:.2f} mm\n送り穴 {a.lattice.n_holes}個　ずれ {a.lattice.rms_mm:.3f} mm"

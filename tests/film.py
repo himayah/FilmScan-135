@@ -39,6 +39,7 @@ class Film:
     ends: tuple[float, float] = (-np.inf, np.inf)  # 切り口の位置(コマの高さの中央で)
     slant: float = 0.0  # 切り口の傾き。コマの上下の端で、中央からずれる量
     lit: float = np.inf  # ライトボックスの端。切り口からこれより離れると暗い
+    lit_slant: float = 0.0  # ライトボックスの端の、切り口に対する傾き。コマの上下の端で、中央からずれる量
 
 
 def _ramp(d, step):
@@ -75,7 +76,7 @@ def ln_strip(f: Film) -> np.ndarray:
             out = sign * (u[None] - end - shift[:, None])  # 切り口から外への距離
             ln[(out > -0.12) & (out <= 0)] -= 0.1  # 断面の影
             ln[out > 0] = BASE + f.light
-            ln[out > f.lit] = np.log(20.0)
+            ln[out - sign * f.lit_slant * (v[:, None] - 14.1) / 11.7 > f.lit] = np.log(20.0)
     return (ln + noise).astype(np.float32)
 
 

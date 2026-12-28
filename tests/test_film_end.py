@@ -206,8 +206,8 @@ def settle(side, near, far, ends, far_source=EdgeSource.MEASURED):
     a, b = (EdgeCurve(side * u, 0.0, 0.0, score, source)
             for (u, score), source in ((far, far_source), (near, EdgeSource.MEASURED)))
     limits = [side * x for x in ends]
-    left, right, inferred, doubts = P._settle_film_end(*((a, b) if side > 0 else (b, a)), 36.9,
-                                                       tuple(limits[::-1] if side > 0 else limits))
+    film = tuple(limits[::-1] if side > 0 else limits)
+    left, right, inferred, doubts = P._settle_film_end(*((a, b) if side > 0 else (b, a)), 36.9, film, film)
     return (right if side > 0 else left), inferred, doubts
 
 
@@ -393,6 +393,20 @@ def test_blurred_end_of_the_light_box(reference, side, lit, sigma, distance, sla
     assert a.film_mid[side > 0] == pytest.approx(f.ends[side > 0], abs=0.15) and np.isinf(a.film[side < 0])
     d = decide(a, ROLL, FrameSettings())
     assert lr_errors(d, f).max() < 0.15
+    compare_with_reference(reference, f, strip, a, d, ROLL)
+
+
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("lit, tilt", [(0.25, 0.2), (0.4, 0.5), (0.6, 0.5), (0.8, 0.5)])
+@pytest.mark.parametrize("down", [-1, 1])
+@pytest.mark.parametrize("distance", [0.4, 0.7])
+def test_tilted_edge_of_the_light_box(reference, side, lit, tilt, down, distance):
+    """ライトボックスの端が傾いていて、送り穴の列の片方だけが明るくても、隣のコマの像とみなさない"""
+    f = cut_film(side, distance, lit=lit, lit_slant=down * tilt)
+    strip = blurred(ln_strip(f), 1)
+    a = analysis(f, strip=strip)
+    d = decide(a, ROLL, FrameSettings())
+    assert d.confidence is REVIEW or lr_errors(d, f).max() < 0.2
     compare_with_reference(reference, f, strip, a, d, ROLL)
 
 

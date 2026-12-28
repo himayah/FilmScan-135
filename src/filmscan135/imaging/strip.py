@@ -48,6 +48,12 @@ def read_strip(d: DisplayStrip, u: np.ndarray, v: np.ndarray) -> np.ndarray:
                      cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=C.OUTSIDE)
 
 
+def cut_size(box: FrameBox, perforation: bool) -> tuple[float, float]:
+    """切り出す範囲の幅と高さ [mm]。四隅で決める。辺の中央は反りで伸び縮みして見える"""
+    width = box.right.pos - box.left.pos - 2 * C.INSET
+    return width, C.ROW_GAP + 2 * C.EDGE if perforation else box.bottom.pos - box.top.pos - 2 * C.INSET
+
+
 def frame_uv(box: FrameBox, nx: int, ny: int, step: int = 1, perforation: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """nx×ny の出力の各画素が読む (u, v)。step ごとに求める(右端と下端は、出力の少し外まで)。
 

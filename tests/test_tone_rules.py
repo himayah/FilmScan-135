@@ -29,7 +29,7 @@ def strip(change=lambda x, u, v: x, noise=0.0):
     x = np.full(u.shape, BASE)
     x[(u > LEFT) & (u < RIGHT) & (v > 1.6) & (v < 26.45)] -= 1.2
     x = change(x, u, v) + np.random.default_rng(0).normal(0, noise, u.shape)
-    return DisplayStrip(-29.0, 29.0, x.astype(np.float32), np.empty((0, 0, 3), np.uint8))
+    return DisplayStrip(-29.0, x.astype(np.float32), np.empty((0, 0, 3), np.uint8))
 
 
 def blocks(seed=0):

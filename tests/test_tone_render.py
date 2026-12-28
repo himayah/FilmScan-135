@@ -87,6 +87,9 @@ def test_tone_uses_linear_luminance(tmp_path):
     for luma in (C.LUMA_P3, C.LUMA_SRGB):
         assert tone.linear_luminance(rgb, luma) == pytest.approx(np.dot(linear, luma), rel=1e-5)
     assert tone.linear_luminance(np.zeros((300, 2, 3), np.uint8), C.LUMA_P3) == pytest.approx(C.LUM_MIN)
+    rgb = np.random.default_rng(0).integers(0, 256, (600, 50, 3), np.uint8)  # 分けて計算する行数をまたぐ
+    want = np.maximum(tone.SRGB_TO_LINEAR[rgb].astype(float) @ C.LUMA_P3, C.LUM_MIN)
+    assert tone.linear_luminance(rgb, C.LUMA_P3) == pytest.approx(want, rel=1e-5)
 
 
 def test_nearly_blank_frame_is_not_stretched():

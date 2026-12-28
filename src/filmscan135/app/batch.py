@@ -69,7 +69,9 @@ def _start(flag) -> None:
     _stop = flag
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl+C は親だけが受け、処理中のファイルを片付けてから終わる
     cv2.setNumThreads(1)
-    logging.getLogger().addHandler(QueueHandler(_records))
+    root = logging.getLogger()
+    root.addHandler(QueueHandler(_records))
+    root.setLevel(logging.INFO)  # 親(start_log)と同じ。既定の WARNING のままだと、格子の値が残らない
     Thread(target=_follow_parent, daemon=True).start()
 
 

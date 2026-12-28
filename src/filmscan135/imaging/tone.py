@@ -6,12 +6,13 @@
 
 from __future__ import annotations
 
+import cv2
 import numpy as np
 
 from ..core.models import DisplayStrip, FrameBox, ToneParams, ToneSettings
 from . import constants as C
 from .loader import Luma
-from .strip import V0, frame_uv, read_strip
+from .strip import V0, cut_size, frame_uv, read_strip
 
 _S = C.STRIP_PPM
 LN10 = float(np.log(10))
@@ -24,9 +25,9 @@ SRGB_TO_LINEAR = np.where(_x <= 0.04045, _x / 12.92, ((_x + 0.055) / 1.055) ** 2
 def linear_luminance(rgb: np.ndarray, luma: Luma) -> np.ndarray:
     """線形輝度 float32。伝達関数は sRGB も Display P3 も同じ。検出には使わない(4.1)"""
     out = np.empty(rgb.shape[:2], np.float32)
-    weights = np.array(luma, np.float32)
+    weights = np.array([luma], np.float32)
     for i in range(0, len(rgb), _BLOCK):
-        out[i:i + _BLOCK] = SRGB_TO_LINEAR[rgb[i:i + _BLOCK]] @ weights
+        out[i:i + _BLOCK] = cv2.transform(cv2.LUT(rgb[i:i + _BLOCK], SRGB_TO_LINEAR), weights)
     return np.maximum(out, C.LUM_MIN, out=out)
 
 
@@ -115,8 +116,7 @@ def density_range(density: np.ndarray, inside: np.ndarray | None = None) -> tupl
 
 def measure_tone(d: DisplayStrip, box: FrameBox) -> ToneParams:
     """自動の階調。手動の補正(ToneSettings)は含まない。枠が変わったときだけやり直す"""
-    width, height = (int((b.pos - a.pos - 2 * C.INSET) * _S)
-                     for a, b in ((box.left, box.right), (box.top, box.bottom)))
+    width, height = (int(x * _S) for x in cut_size(box, False))
     u, v = frame_uv(box, width, height)
     x = read_strip(d, u, v)
     inside = x > C.OUTSIDE_BELOW
