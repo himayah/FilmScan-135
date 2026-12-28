@@ -536,7 +536,7 @@ def base_surface(logI, u0, e, film=WHOLE):
         for v in (-.6, D - .6): add((i + .5) * P - .7, (i + .5) * P + .7, v, v + 1.2)
     if len(pts) < 12: return None, 9.
     q = np.array(pts); top = np.percentile(q[:, 2], 90); q = q[q[:, 2] > top - BASE_SPAN]   # かぶった側は素抜けより大きく暗いので丸ごと捨てる
-    if len(q) < 12: return None, 9.
+    if len(q) < 12 or np.ptp(q[:, 0]) == 0: return None, 9.               # 縁の外の1列だけでは、左右の傾きが丸め誤差で決まってしまう
     X = lambda u, v: np.stack([np.ones_like(u), u, v, u * u, v * v, u * v], -1); f = lambda u, v: X((u - (uL + uR) / 2) / 18, (v - D / 2) / 12)
     A = f(q[:, 0], q[:, 1]); w = np.ones(len(q))
     for _ in range(15):                              # 像やかぶりが混じった点は必ず暗い側に外れるので、暗い側だけ強く落とす

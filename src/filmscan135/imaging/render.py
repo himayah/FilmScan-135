@@ -14,9 +14,9 @@ import numpy as np
 from ..core.exceptions import RenderError
 from ..core.models import DisplayStrip, FrameAnalysis, FrameBox, FrameDecision, ToneParams, ToneSettings
 from . import constants as C
-from .lattice import film_grid, film_to_px
+from .lattice import film_to_px
 from .loader import load_image
-from .strip import V0, V1, cut_size, frame_uv, read_strip
+from .strip import V0, cut_size, display_grid, frame_uv, read_strip, spread
 from .tone import LN10, apply_tone, base_level, density_range, linear_luminance, measure_tone
 
 
@@ -32,14 +32,24 @@ def load_linear(path: Path) -> tuple[np.ndarray, np.ndarray]:
 def make_display_strip(path: Path, a: FrameAnalysis) -> DisplayStrip:
     """階調の決定とプレビューに使う帯。設定によらない"""
     rgb, lin = load_linear(path)
-    q = film_grid(a.map, a.u0, a.u1, V0, V1, C.STRIP_PPM)
-    negative = cv2.remap(rgb, q[..., 0], q[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    q = display_grid(a.map, a.u0, a.u1)
+    negative = cv2.remap(rgb, *q, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
     return DisplayStrip(a.u0, _ln_strip(lin, q), negative, a.film)
 
 
-def _ln_strip(lin: np.ndarray, q: np.ndarray) -> np.ndarray:
-    return cv2.remap(np.log(lin), q[..., 0], q[..., 1], cv2.INTER_LINEAR,
-                     borderMode=cv2.BORDER_CONSTANT, borderValue=C.OUTSIDE)
+def _ln_strip(lin: np.ndarray, q: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
+    return cv2.remap(np.log(lin), *q, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=C.OUTSIDE)
+
+
+def shrink_strip(d: DisplayStrip) -> DisplayStrip:
+    """サムネイルを描き直すために残しておく帯。縦横 1/THUMB_SHRINK、float16、ネガの表示はなし。1枚約1.6MB"""
+    k = C.THUMB_SHRINK
+    h, w = (n // k for n in d.ln_lum.shape)
+    x = d.ln_lum[:h * k, :w * k]
+    small = cv2.resize(x, (w, h), interpolation=cv2.INTER_AREA)
+    outside = cv2.resize((x < C.OUTSIDE_BELOW).astype(np.float32), (w, h), interpolation=cv2.INTER_AREA)
+    small[outside > 0] = C.OUTSIDE  # 写真の外と平均すると、とても濃い像に見えてしまう
+    return DisplayStrip(d.u0, small.astype(np.float16), np.empty((0, 0, 3), np.uint8), d.film, d.ppm / k)
 
 
 # ---------------------------------------------------------------- 描画
@@ -52,16 +62,10 @@ def _output(box: FrameBox, ppm: float, perforation: bool) -> tuple[int, int, np.
     return nx, ny, *frame_uv(box, nx, ny, C.GRID_STEP, perforation)
 
 
-def _spread(x: np.ndarray, nx: int, ny: int) -> np.ndarray:
-    """GRID_STEP ごとに計算したなめらかな量を、全画素へ広げる"""
-    i, j = np.meshgrid(np.arange(nx, dtype=np.float32) / C.GRID_STEP, np.arange(ny, dtype=np.float32) / C.GRID_STEP)
-    return cv2.remap(x.astype(np.float32), i, j, cv2.INTER_LINEAR)
-
-
 def render_export(path: Path, a: FrameAnalysis, box: FrameBox, t: ToneSettings, perforation: bool) -> np.ndarray:
     """帯 → 階調の決定 → render_full を、元画像を1回だけ読んで行う。結果は別々に呼んだときと同じ"""
     lin = load_linear(path)[1]
-    q = film_grid(a.map, a.u0, a.u1, V0, V1, C.STRIP_PPM)
+    q = display_grid(a.map, a.u0, a.u1)
     d = DisplayStrip(a.u0, _ln_strip(lin, q), np.empty((0, 0, 3), np.uint8), a.film)  # ネガの表示は要らない
     del q
     return render_full(lin, a, box, measure_tone(d, box), t, perforation)
@@ -72,9 +76,9 @@ def render_full(lin: np.ndarray, a: FrameAnalysis, box: FrameBox, p: ToneParams,
     """書き出し用のポジ。元画像と同じ解像度。lin は元画像の線形輝度"""
     nx, ny, u, v = _output(box, a.lattice.px_per_mm, perforation)
     q = film_to_px(a.map, np.stack([u.ravel(), v.ravel()], 1)).reshape(*u.shape, 2)
-    x, y = _spread(q[..., 0], nx, ny), _spread(q[..., 1], nx, ny)
+    x, y = spread(q[..., 0], nx, ny), spread(q[..., 1], nx, ny)
     f = cv2.remap(lin, x, y, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
-    density = (_spread(base_level(p, u, v), nx, ny) - np.log(np.maximum(f, C.LUM_MIN))) / LN10
+    density = (spread(base_level(p, u, v), nx, ny) - np.log(np.maximum(f, C.LUM_MIN))) / LN10
     out = apply_tone(density, p, t, perforation)
     h, w = lin.shape
     out[(x < 0) | (y < 0) | (x > w - 1) | (y > h - 1)] = 0  # 写真の外は黒
@@ -85,10 +89,10 @@ def render_preview(d: DisplayStrip, box: FrameBox, p: ToneParams, t: ToneSetting
                    long_side: int) -> np.ndarray:
     """画面用のポジ。元画像を読まない。粒子が荒れて見えないよう、整数倍で作ってから平均して縮める"""
     width = box.right.pos - box.left.pos
-    k = max(1, int(np.ceil(width * C.STRIP_PPM / long_side)))
+    k = max(1, int(np.ceil(width * d.ppm / long_side)))
     nx, ny, u, v = _output(box, long_side * k / width, perforation)
-    x = read_strip(d, _spread(u, nx, ny), _spread(v, nx, ny))
-    out = apply_tone((_spread(base_level(p, u, v), nx, ny) - x) / LN10, p, t, perforation)
+    x = read_strip(d, spread(u, nx, ny), spread(v, nx, ny))
+    out = apply_tone((spread(base_level(p, u, v), nx, ny) - x) / LN10, p, t, perforation)
     out[x < C.OUTSIDE_BELOW] = 0
     return cv2.resize(out, (nx // k, ny // k), interpolation=cv2.INTER_AREA)
 

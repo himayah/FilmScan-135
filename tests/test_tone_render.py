@@ -11,7 +11,7 @@ from PIL import Image
 from synth import Scene
 
 from filmscan135.core.exceptions import RenderError
-from filmscan135.core.models import Confidence, FrameDecision, FrameSettings, ToneParams, ToneSettings
+from filmscan135.core.models import Confidence, DisplayStrip, FrameDecision, FrameSettings, ToneParams, ToneSettings
 from filmscan135.imaging import constants as C
 from filmscan135.imaging import tone
 from filmscan135.imaging.pipeline import analyze, decide
@@ -24,10 +24,12 @@ from filmscan135.imaging.render import (
     render_full,
     render_preview,
     render_quad,
+    shrink_strip,
     valid_quad,
 )
 from filmscan135.imaging.roll import compute_roll
-from filmscan135.imaging.strip import read_strip
+from filmscan135.imaging.lattice import film_grid
+from filmscan135.imaging.strip import V0, V1, display_grid, read_strip
 
 AUTO = ToneSettings()
 PLAIN = ToneParams(None, 0.0, 0.0, 0.0, 0.2, 1.2, 1.5)
@@ -187,6 +189,35 @@ def test_preview_matches_export(request, name, perforation):
     assert max(small.shape) == pytest.approx(700, abs=6)
     big = cv2.resize(s.full(perforation), small.shape[::-1], interpolation=cv2.INTER_AREA)
     assert np.abs(small - big).mean() * 255 < 3
+
+
+@pytest.mark.parametrize("perforation", [False, True])
+@pytest.mark.parametrize("name", ["flat", "bent"])
+def test_thumbnail_from_the_small_strip(request, name, perforation):
+    """縮めた帯から描いても、大きさと位置と明るさが変わらない"""
+    s = request.getfixturevalue(name)
+    d = shrink_strip(s.strip)
+    assert d.ln_lum.nbytes * 7 < s.strip.ln_lum.nbytes and d.ppm == s.strip.ppm / C.THUMB_SHRINK
+    big, small = (render_preview(x, s.box, s.tone, AUTO, perforation, 400) for x in (s.strip, d))
+    assert np.abs(np.subtract(small.shape, big.shape)).max() <= 1
+    big = cv2.resize(big, small.shape[::-1])
+    assert np.abs(small - big).mean() * 255 < 3 and abs((small - big).mean()) * 255 < 1
+
+
+def test_small_strip_at_the_border_of_the_photo():
+    """写真の外と平均した画素を、とても濃い像(白)とみなさない"""
+    x = np.full((21, 30), -1.0, np.float32)
+    x[:, :3] = C.OUTSIDE  # 縮めた2列目は、半分が写真の外
+    small = shrink_strip(DisplayStrip(0.0, x, np.empty((0, 0, 3), np.uint8))).ln_lum
+    assert small.shape == (10, 15) and (small[:, :2] == C.OUTSIDE).all() and (small[:, 2:] == -1.0).all()
+
+
+def test_display_grid(bent):
+    """粗く計算して広げた位置が、全画素で計算したものと変わらない。帯の端まで"""
+    a = bent.a
+    q = film_grid(a.map, a.u0, a.u1, V0, V1, C.STRIP_PPM)
+    x, y = display_grid(a.map, a.u0, a.u1)
+    assert x.shape == q.shape[:2] and np.abs(x - q[..., 0]).max() < 0.3 and np.abs(y - q[..., 1]).max() < 0.3
 
 
 def test_export_reads_the_photo_once_with_the_same_result(bent):

@@ -24,13 +24,14 @@ from ..app.roll_session import RollSession, Stamp
 from ..core.models import DisplayStrip, FrameAnalysis, FrameBox, ToneParams
 from ..imaging import constants as C
 from ..imaging.loader import load_rgb
-from ..imaging.render import finish, make_display_strip, render_preview, render_quad, rough_positive, valid_quad
+from ..imaging.render import finish, make_display_strip, render_preview, render_quad, rough_positive, shrink_strip, valid_quad
 from ..imaging.tone import measure_tone
 from .workers import Pool
 
 log = logging.getLogger(__name__)
 
 STRIPS = 10  # 帯を覚えておくコマ数。1枚約27MB
+SMALLS = 100  # サムネイル用に縮めた帯を残すコマ数。1枚約1.6MB。超えた分は、描き直すたびに写真を読む
 THUMB = 400  # サムネイルの長辺 [px]。全コマ画面の最大の大きさ(380)に合わせる
 PHOTO = 1600  # 四隅を指定する画面の、元の写真の長辺 [px]
 PREVIEW = 480, 1480  # 仕上がりの長辺の範囲 [px]。上限は帯の解像度(40px/mm × 36.9mm)
@@ -67,9 +68,10 @@ class _Picture:
 
 @dataclass(frozen=True, eq=False)
 class _Made:
-    strip: DisplayStrip
+    strip: DisplayStrip | None  # None=縮めた帯だけで足りた
     tone: tuple[FrameBox, ToneParams] | None = None
     img: np.ndarray | None = None
+    small: DisplayStrip | None = None
 
 
 class Pictures(QObject):
@@ -88,6 +90,7 @@ class Pictures(QObject):
 
     def _forget(self) -> None:
         self._strips: OrderedDict[str, DisplayStrip] = OrderedDict()
+        self._smalls: dict[str, DisplayStrip] = {}  # 縮めた帯。サムネイルを、写真を読まずに描き直す
         self._photos: OrderedDict[str, np.ndarray] = OrderedDict()
         self._tones: dict[str, tuple[FrameBox, ToneParams]] = {}
         self._previews: OrderedDict[str, _Picture] = OrderedDict()
@@ -205,15 +208,21 @@ class Pictures(QObject):
         return name, make, take, lambda: self._keep_preview(name, _Picture(stamp, None, size))
 
     def _render(self, name: str, box: FrameBox, size: int) -> Callable[[], _Made]:
-        """帯 → 階調 → 仕上がり。もうあるものは作らない"""
+        """帯 → 階調 → 仕上がり。もうあるものは作らない。サムネイル(THUMB)は、いつも縮めた帯から描く"""
         s = self._session
         a, strip, known = s.analysis(name), self._strips.get(name), self._tones.get(name)
+        kept = self._smalls.get(name)
         tone, perforation = s.settings(name).tone, s.roll_settings.include_perforation
 
         def work() -> _Made:
-            d = strip or make_display_strip(a.path, a)
-            p = known[1] if known and known[0] == box else measure_tone(d, box)
-            return _Made(d, (box, p), _to_8bit(render_preview(d, box, p, tone, perforation, size)))
+            p = known[1] if known and known[0] == box else None
+            d = strip
+            if d is None and not (size == THUMB and kept and p):
+                d = make_display_strip(a.path, a)
+            p = p or measure_tone(d, box)
+            small = kept or shrink_strip(d)
+            img = render_preview(small if size == THUMB else d, box, p, tone, perforation, size)
+            return _Made(d, (box, p), _to_8bit(img), small)
 
         return work
 
@@ -229,8 +238,8 @@ class Pictures(QObject):
                 return None
             make = self._render(name, box, THUMB)
 
-            def take(m: _Made) -> None:  # 帯は覚えない。開いたコマと先読みの帯を追い出さないため
-                self._tones[name] = m.tone
+            def take(m: _Made) -> None:  # 帯は、縮めたものだけを覚える。開いたコマと先読みの帯を追い出さないため
+                self._learn(name, m)
                 self._keep_thumb(name, _Picture(stamp, m.img))
 
             return name, make, take, lambda: self._keep_thumb(name, _Picture(stamp, None))
@@ -248,9 +257,14 @@ class Pictures(QObject):
 
     # ------------------------------------------------------------ 結果を受け取る
 
-    def _take(self, name: str, m: _Made) -> None:
+    def _learn(self, name: str, m: _Made) -> None:
         if m.tone:
             self._tones[name] = m.tone
+        if m.small and len(self._smalls) < SMALLS:
+            self._smalls[name] = m.small
+
+    def _take(self, name: str, m: _Made) -> None:
+        self._learn(name, m)
         if name in self._strips:
             return
         self._strips[name] = m.strip

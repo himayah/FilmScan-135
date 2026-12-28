@@ -833,6 +833,52 @@ def test_old_pictures_do_not_remain(w, monkeypatch):
     assert p.preview(HIGH1).toImage() == last
 
 
+def test_thumbnails_are_redrawn_without_the_photos(w, monkeypatch):
+    """範囲の切り替えと、明るさを全コマに当てはめたときは、残しておいた縮めた帯から描き直す"""
+    p, c = w.controller.pictures, w.controller
+    show(w, HIGH1)
+    wait(lambda: all(p._thumb_current(n) for n in NAMES))
+    p._strips.clear()  # 先読みで残っている帯に頼らない
+    c.current = None
+    p._current = None
+    read = []
+    monkeypatch.setattr(pictures, "make_display_strip", lambda path, a: read.append(path.name))
+    before = {n: p._thumbs[n].img for n in (HIGH2, HIGH3, HIGH4)}
+    c.set_perforation(True)
+    wait(lambda: all(p._thumb_current(n) for n in NAMES))
+    wide = {n: p._thumbs[n].img for n in before}
+    assert all(wide[n].shape[0] > before[n].shape[0] * 1.2 for n in before)
+    c.current = HIGH1
+    c.set_tone(None, gamma=0.5)
+    c.tone_to_all()
+    c.current = None
+    wait(lambda: all(p._thumb_current(n) for n in NAMES))
+    assert all(p._thumbs[n].img.mean() < wide[n].mean() - 5 for n in before)
+    assert not read
+
+
+def test_small_strips_are_limited(opener, folder, monkeypatch):
+    monkeypatch.setattr(pictures, "SMALLS", 2)
+    w = opener(folder)
+    p = w.controller.pictures
+    for on in (False, True):
+        w.controller.set_perforation(on)
+        wait(lambda: all(p._thumb_current(n) for n in NAMES))
+        assert len(p._smalls) == 2 and not any(p.is_broken(n) for n in NAMES)
+
+
+def test_closing_during_the_last_decisions(opener, folder, monkeypatch):
+    """解析の最後の判定の途中で終了したら、残りのコマは計算しない"""
+    gate, real, tried = threading.Event(), roll_session.decide, []
+    monkeypatch.setattr(roll_session, "decide", lambda a, *rest: (tried.append(a.frame_id), gate.wait(20), real(a, *rest))[2])
+    w = opener()
+    w.open_folder(folder)
+    wait(lambda: tried)
+    threading.Timer(0.3, gate.set).start()  # 終了の処理が、動いている計算を待ち始めた後
+    w.controller.shutdown()
+    assert len(tried) == 1
+
+
 def test_results_of_another_folder_are_dropped(opener, folder, tmp_path, monkeypatch):
     other = tmp_path / "ロール2"
     other.mkdir()

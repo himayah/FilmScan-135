@@ -127,12 +127,13 @@ class RollValues:
 
 @dataclass(frozen=True, eq=False)
 class DisplayStrip:
-    """階調の決定とプレビューに使う帯。40px/mm、範囲は FrameAnalysis.strip と同じ"""
+    """階調の決定とプレビューに使う帯。範囲は FrameAnalysis.strip と同じ"""
 
     u0: float
     ln_lum: np.ndarray  # ln(線形輝度) float32。写真の外は -20
     rgb: np.ndarray  # ネガの表示用 uint8
     film: tuple[float, float] = (-np.inf, np.inf)  # FrameAnalysis.film と同じ
+    ppm: float = 40  # サムネイル用に縮めた帯(render.shrink_strip)では、これより小さい
 
 
 @dataclass(frozen=True)

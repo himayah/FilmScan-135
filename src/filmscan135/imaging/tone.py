@@ -1,7 +1,8 @@
 """ネガポジ反転: 未露光部を基準にした濃度と、階調(設計書4.9)。
 
 階調の値は DisplayStrip から1回だけ決め、プレビューと書き出しの両方で使う。別々に求めると、
-解像度の違いで明るさが変わるため。計算の手順と値は参照実装と同じ。変えるときは設計書と参照実装も合わせること。
+解像度の違いで明るさが変わるため。計算の手順は参照実装と同じ(なめらかな量を粗く計算して広げるので、値はわずかに違う)。
+変えるときは設計書と参照実装も合わせること。
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ import numpy as np
 from ..core.models import DisplayStrip, FrameBox, ToneParams, ToneSettings
 from . import constants as C
 from .loader import Luma
-from .strip import V0, cut_size, frame_uv, read_strip
+from .strip import V0, cut_size, frame_uv, read_strip, spread
 
 _S = C.STRIP_PPM
 LN10 = float(np.log(10))
@@ -75,13 +76,13 @@ def _base_samples(d: DisplayStrip, box: FrameBox) -> np.ndarray:
 
 
 def _fit_base(d: DisplayStrip, box: FrameBox) -> tuple[tuple[float, ...], float, float] | None:
-    """未露光面の (係数, 基準の u, 明るさの目安)。標本が足りないか、ばらつくなら None"""
+    """未露光面の (係数, 基準の u, 明るさの目安)。標本が足りないか、1列だけか、ばらつくなら None"""
     q = _base_samples(d, box)
     if len(q) < C.BASE_POINTS:
         return None
     top = float(np.percentile(q[:, 2], C.BASE_TOP))
     q = q[q[:, 2] > top - C.BASE_SPAN]  # かぶった側は、未露光部より大きく暗い
-    if len(q) < C.BASE_POINTS:
+    if len(q) < C.BASE_POINTS or np.ptp(q[:, 0]) == 0:  # 縁の外の1列だけでは、左右の傾きが丸め誤差で決まってしまう
         return None
     center = box.center
     A, y = _terms(q[:, 0], q[:, 1], center), q[:, 2]
@@ -115,10 +116,10 @@ def density_range(density: np.ndarray, inside: np.ndarray | None = None) -> tupl
 
 
 def measure_tone(d: DisplayStrip, box: FrameBox) -> ToneParams:
-    """自動の階調。手動の補正(ToneSettings)は含まない。枠が変わったときだけやり直す"""
+    """自動の階調。手動の補正(ToneSettings)は含まない。枠が変わったときだけやり直す。d は、縮めていない帯"""
     width, height = (int(x * _S) for x in cut_size(box, False))
-    u, v = frame_uv(box, width, height)
-    x = read_strip(d, u, v)
+    u, v = frame_uv(box, width, height, C.GRID_STEP)
+    x = read_strip(d, spread(u, width, height), spread(v, width, height))
     inside = x > C.OUTSIDE_BELOW
     base = _fit_base(d, box)
     if base is None:
@@ -126,7 +127,7 @@ def measure_tone(d: DisplayStrip, box: FrameBox) -> ToneParams:
         p = ToneParams(None, box.center, 0.0, flat, 0.0, 0.0, 1.0)
     else:
         p = ToneParams(*base, 0.0, 0.0, 0.0, 1.0)
-    lo, hi, gamma = density_range((base_level(p, u, v) - x) / LN10, inside)
+    lo, hi, gamma = density_range((spread(base_level(p, u, v), width, height) - x) / LN10, inside)
     return ToneParams(p.surface, p.surface_center, p.surface_top, p.flat_level, lo, hi, gamma)
 
 

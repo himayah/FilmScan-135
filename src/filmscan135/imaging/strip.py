@@ -42,10 +42,26 @@ def detection_strip(gray: np.ndarray, m: FilmMap, u0: float, u1: float) -> np.nd
     return np.log(np.maximum(p.astype(np.float32), C.GRAY_MIN))
 
 
+def spread(x: np.ndarray, nx: int, ny: int) -> np.ndarray:
+    """GRID_STEP ごとに計算したなめらかな量を、nx×ny の全画素へ広げる"""
+    i, j = np.meshgrid(np.arange(nx, dtype=np.float32) / C.GRID_STEP, np.arange(ny, dtype=np.float32) / C.GRID_STEP)
+    return cv2.remap(x.astype(np.float32), i, j, cv2.INTER_LINEAR)
+
+
+def display_grid(m: FilmMap, u0: float, u1: float) -> tuple[np.ndarray, np.ndarray]:
+    """DisplayStrip の各画素が読む元画像の位置 (x, y)。検出用の帯(resample)は全画素で計算するが、こちらは GRID_STEP
+    ごとに計算して広げる。差は、写っている範囲で最大0.2pxほど"""
+    nu, nv = round((u1 - u0) * C.STRIP_PPM), round((V1 - V0) * C.STRIP_PPM)
+    u, v = np.meshgrid(*(a + (np.arange(0, n + C.GRID_STEP, C.GRID_STEP) + 0.5) / C.STRIP_PPM for a, n in ((u0, nu), (V0, nv))))
+    q = film_to_px(m, np.stack([u.ravel(), v.ravel()], 1)).reshape(*u.shape, 2)
+    return spread(q[..., 0], nu, nv), spread(q[..., 1], nu, nv)
+
+
 def read_strip(d: DisplayStrip, u: np.ndarray, v: np.ndarray) -> np.ndarray:
     """帯の (u, v) の明るさ。写真の外は OUTSIDE"""
-    return cv2.remap(d.ln_lum, ((u - d.u0) * C.STRIP_PPM - 0.5).astype(np.float32), ((v - V0) * C.STRIP_PPM - 0.5).astype(np.float32),
-                     cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=C.OUTSIDE)
+    return cv2.remap(d.ln_lum.astype(np.float32, copy=False), ((u - d.u0) * d.ppm - 0.5).astype(np.float32),
+                     ((v - V0) * d.ppm - 0.5).astype(np.float32), cv2.INTER_LINEAR,
+                     borderMode=cv2.BORDER_CONSTANT, borderValue=C.OUTSIDE)
 
 
 def cut_size(box: FrameBox, perforation: bool) -> tuple[float, float]:

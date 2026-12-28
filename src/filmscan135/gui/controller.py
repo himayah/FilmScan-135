@@ -227,11 +227,11 @@ class Controller(QObject):
     def shutdown(self) -> None:
         """裏の計算を止める。設定は保存しない"""
         self._save_timer.stop()
+        if self.session is not None:
+            self.session.close()  # 先に閉じると、動いている判定が、残りのコマを計算せずに終わる
         self._batch.close()
         self._decisions.close()
         self.pictures.close()
-        if self.session is not None:
-            self.session.close()
 
     # ------------------------------------------------------------ 再判定
 

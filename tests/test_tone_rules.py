@@ -71,6 +71,18 @@ def test_light_beyond_the_film_end_is_not_the_base(side):
     assert tone.measure_tone(known, BOX).lo == pytest.approx(1.2 / np.log(10), abs=0.01)  # 像の濃度
 
 
+def test_base_seen_only_in_one_column():
+    """右の縁の外だけが未露光部で、標本が1列に並ぶ。左右の傾きを丸め誤差で決めずに、面をやめる"""
+    def only_right(x, u, v):
+        return np.where((u > RIGHT) & (v > 1.6) & (v < 26.45), BASE, x - 1.0)
+
+    d = strip(only_right)
+    q = tone._base_samples(d, BOX)
+    assert len(np.unique(q[q[:, 2] > BASE - C.BASE_SPAN, 0])) == 1  # この試験が、その条件を作れていること
+    p = tone.measure_tone(d, BOX)
+    assert p.surface is None and p.flat_level == pytest.approx(BASE - 2.2, abs=0.01)  # コマの中の、いちばん明るい所
+
+
 def test_fogged_side_is_not_the_base():
     """左半分が大きくかぶっている。未露光部とみなすのは、右側だけ"""
     d = strip(lambda x, u, v: x - 0.6 * (u < 0))
