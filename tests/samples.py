@@ -19,7 +19,7 @@ from filmscan135.core.models import FrameAnalysis, FrameBox, FrameSettings, Roll
 from filmscan135.imaging.pipeline import analyze, decide
 from filmscan135.imaging.roll import compute_roll
 
-REFERENCE = Path(__file__).resolve().parents[2] / "AI処理結果_opus"
+REFERENCE = Path(__file__).resolve().parents[1] / "dev" / "AI処理結果_opus"
 TURNED = {f"IMG_{i:04d}" for i in (*range(467, 473), *range(488, 492))}  # 逆向きに置かれていたコマ(仕上がりの向きから確認)
 
 

@@ -16,7 +16,7 @@ def one(f):
     q=np.stack([q[:,0]/b2.shape[1]*(Rr-L-.2)+.1,q[:,1]/b2.shape[0]*(B-T-.2)+.1],1); W,Hh=Rr-L,B-T
     return n,best[0],best[1],a.shape,q,W,Hh
 if __name__=='__main__':
-    F=sorted(glob.glob(R+'AI処理結果/IMG_*_positive.jpg')); E=[]
+    F=sorted(glob.glob(R+'../main/AI処理結果/IMG_*_positive.jpg')); E=[]
     with Pool(10) as p:
         for r in p.map(one,F):
             if r[1] is None: print(r[0],'対応点不足'); continue
