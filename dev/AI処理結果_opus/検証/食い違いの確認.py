@@ -1,5 +1,5 @@
 # 単独判定との食い違いの扱いと、コマ長の範囲(設計 1.15、4.4と4.7)の確認。ロールの基準が狂っていても、誤った枠が確認なしで通らないかを調べる
-#   引数: 基準 / カメラ (省くと両方)。--before を付けると、1.14 の参照実装(985ee7c)で調べる。中間データは一時フォルダに置き、終わったら消す
+#   引数: 基準 / カメラ (省くと両方)。--before を付けると、1.14 の参照実装(0b6b9c5)で調べる。中間データは一時フォルダに置き、終わったら消す
 #   基準  : 76枚と fs004・fs005 で、位相・コマ長をずらした基準と、ほかのフォルダの基準で判定する
 #   カメラ: 帯の像だけを動かして、コマ長とコマの間隔が違うカメラを模擬する。第1パスからやり直す。隣のコマも同じだけ縮める。切り口のあるコマは除く
 #   評価用のフィルム(11.3)は読まない。0566と0584の左辺は、正しい位置を目でも決めにくいので数えない
@@ -10,7 +10,7 @@ import cv2, numpy as np
 sys.dont_write_bytecode = True
 R = Path(__file__).resolve().parents[2]; BEFORE = "--before" in sys.argv; SRC = R / "AI処理結果_opus/参照実装.py"
 sp = importlib.util.spec_from_file_location("refimpl", SRC); m = importlib.util.module_from_spec(sp); sys.modules["refimpl"] = m
-if BEFORE: exec(compile(subprocess.run(["git", "show", "985ee7c:AI処理結果_opus/参照実装.py"], cwd=R, capture_output=True, check=True).stdout, str(SRC), "exec"), m.__dict__)
+if BEFORE: exec(compile(subprocess.run(["git", "show", "0b6b9c5:AI処理結果_opus/参照実装.py"], cwd=R, capture_output=True, check=True).stdout, str(SRC), "exec"), m.__dict__)
 else: sp.loader.exec_module(m)
 P, S = m.P, m.S; SKIP = {("IMG_0566", "L"), ("IMG_0584", "L")}; ROLLS = ("Samples", "fs001", "fs002", "fs003", "fs004", "fs005")
 REF = json.loads((R / "AI処理結果_opus/正解データ.json").read_text("utf8"))["frames"]; NEW = json.loads((R / "Samples/正解_M2.5.json").read_text("utf8"))["frames"]

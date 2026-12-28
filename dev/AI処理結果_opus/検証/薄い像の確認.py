@@ -1,5 +1,5 @@
 # 像がごく薄いコマの扱い(設計 1.16、4.4と4.7)の確認。像の濃さだけを薄めた帯で、確認なし(要確認でない)になる数と、その誤りを数える
-#   引数: --before を付けると、1.15 の参照実装(93633bf)で調べる。中間データは一時フォルダに置き、終わったら消す
+#   引数: --before を付けると、1.15 の参照実装(a923eb5)で調べる。中間データは一時フォルダに置き、終わったら消す
 #   薄める: 139枚のうち、元の濃さで要確認にならず、正解のある辺を持つコマ。素抜けの明るさを両側の間から決め、そこからの差だけを 0.3〜0.04倍にする。フィルムの粒子の分は雑音で補う
 #   全部  : 隣のコマも含めて薄くする / 1枚だけ: このコマだけ薄くする
 #   狂った基準: 薄めた像(0.15倍と0.04倍)を、位相・コマ長をずらした基準と、ほかのフォルダの基準で判定する
@@ -12,7 +12,7 @@ sys.dont_write_bytecode = True
 R = Path(__file__).resolve().parents[2]; BEFORE = "--before" in sys.argv
 sp = importlib.util.spec_from_file_location("kuichigai", R / "AI処理結果_opus/検証/食い違いの確認.py"); q = importlib.util.module_from_spec(sp); sys.modules["kuichigai"] = q; argv, sys.argv = sys.argv, sys.argv[:1]; sp.loader.exec_module(q); sys.argv = argv
 m, S, P = q.m, q.S, q.P
-if BEFORE: exec(compile(subprocess.run(["git", "show", "93633bf:AI処理結果_opus/参照実装.py"], cwd=R, capture_output=True, check=True).stdout, str(q.SRC), "exec"), m.__dict__)
+if BEFORE: exec(compile(subprocess.run(["git", "show", "a923eb5:AI処理結果_opus/参照実装.py"], cwd=R, capture_output=True, check=True).stdout, str(q.SRC), "exec"), m.__dict__)
 ALPHA = (.3, .15, .08, .04)
 
 def weaken(L, r, l, rt, W, alpha, rng, only):
