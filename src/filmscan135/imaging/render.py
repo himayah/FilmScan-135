@@ -16,7 +16,7 @@ from ..core.models import DisplayStrip, FrameAnalysis, FrameBox, FrameDecision, 
 from . import constants as C
 from .lattice import film_to_px
 from .loader import load_image
-from .strip import V0, cut_size, display_grid, frame_uv, read_strip, spread
+from .strip import V0, cut_size, display_grid, frame_uv, off_photo, read_strip, spread
 from .tone import LN10, apply_tone, base_level, density_range, linear_luminance, measure_tone
 
 
@@ -42,7 +42,7 @@ def _ln_strip(lin: np.ndarray, q: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
 
 
 def shrink_strip(d: DisplayStrip) -> DisplayStrip:
-    """サムネイルを描き直すために残しておく帯。縦横 1/THUMB_SHRINK、float16、ネガの表示はなし。1枚約1.6MB"""
+    """サムネイルを描き直すために残しておく帯。縦横 1/THUMB_SHRINK、float16、ネガの表示はなし。1枚約1.8MB"""
     k = C.THUMB_SHRINK
     h, w = (n // k for n in d.ln_lum.shape)
     x = d.ln_lum[:h * k, :w * k]
@@ -91,9 +91,9 @@ def render_preview(d: DisplayStrip, box: FrameBox, p: ToneParams, t: ToneSetting
     width = box.right.pos - box.left.pos
     k = max(1, int(np.ceil(width * d.ppm / long_side)))
     nx, ny, u, v = _output(box, long_side * k / width, perforation)
-    x = read_strip(d, spread(u, nx, ny), spread(v, nx, ny))
-    out = apply_tone((spread(base_level(p, u, v), nx, ny) - x) / LN10, p, t, perforation)
-    out[x < C.OUTSIDE_BELOW] = 0
+    at = spread(u, nx, ny), spread(v, nx, ny)
+    out = apply_tone((spread(base_level(p, u, v), nx, ny) - read_strip(d, *at)) / LN10, p, t, perforation)
+    out[off_photo(d, *at)] = 0
     return cv2.resize(out, (nx // k, ny // k), interpolation=cv2.INTER_AREA)
 
 

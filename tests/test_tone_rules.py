@@ -13,7 +13,7 @@ from PIL import Image
 from filmscan135.core.models import DisplayStrip, ToneParams, ToneSettings
 from filmscan135.imaging import constants as C
 from filmscan135.imaging import tone
-from filmscan135.imaging.render import render_preview, render_quad
+from filmscan135.imaging.render import render_preview, render_quad, shrink_strip
 from filmscan135.imaging.strip import V0, V1
 
 BOX = film.solo("a", 1.0).box0  # 左右 -17.45、19.45、上下 1.60、26.45
@@ -151,6 +151,25 @@ def test_preview_averages_the_grain():
     p = ToneParams(None, 0.0, 0.0, BASE, 0.0, 1.0, 1.0)
     fine, small = (render_preview(d, BOX, p, ToneSettings(), False, n)[20:-20, 20:-20] for n in (1476, 369))
     assert small.std() < fine.std() / 3 and small.mean() == pytest.approx(fine.mean(), abs=0.01)
+
+
+@pytest.mark.parametrize("perforation", [False, True])
+@pytest.mark.parametrize("shrunk", [False, True])
+def test_no_white_line_at_the_border_of_the_photo(shrunk, perforation):
+    """写真の外との境目で混ざった値を、とても濃い像(白)として描かない。帯を作るときと、描くときの両方で混ざる"""
+    def change(x, u, v):
+        cut = LEFT + 3 + 0.05 * v  # 少し斜め。縮めた帯の画素との、どちらのずれ方も作る
+        return np.where(u < cut, C.OUTSIDE, np.where(u < cut + 0.025, BASE - 6, x))  # 隣の1列は、外と混ざった値
+
+    d = strip(change)
+    p = ToneParams(None, 0.0, 0.0, BASE, 0.0, 1.0, 1.0)
+    out = render_preview(shrink_strip(d) if shrunk else d, BOX, p, ToneSettings(), perforation, 1480)
+    image = 1.2 / np.log(10)  # 像の明るさ
+    if perforation:
+        image = (1 - C.PERF_BLACK) * image + C.PERF_BLACK
+    assert out.max() < image + 0.02
+    assert (out[:, :20] == 0).all()  # 外は黒
+    assert np.median(out) == pytest.approx(image, abs=0.01)  # 像は残る
 
 
 def test_quad_is_based_on_the_brightest_part(tmp_path):

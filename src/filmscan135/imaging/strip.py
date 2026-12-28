@@ -50,18 +50,32 @@ def spread(x: np.ndarray, nx: int, ny: int) -> np.ndarray:
 
 def display_grid(m: FilmMap, u0: float, u1: float) -> tuple[np.ndarray, np.ndarray]:
     """DisplayStrip の各画素が読む元画像の位置 (x, y)。検出用の帯(resample)は全画素で計算するが、こちらは GRID_STEP
-    ごとに計算して広げる。差は、写っている範囲で最大0.2pxほど"""
+    ごとに計算して広げる。差は、写っている範囲で最大0.25px"""
     nu, nv = round((u1 - u0) * C.STRIP_PPM), round((V1 - V0) * C.STRIP_PPM)
     u, v = np.meshgrid(*(a + (np.arange(0, n + C.GRID_STEP, C.GRID_STEP) + 0.5) / C.STRIP_PPM for a, n in ((u0, nu), (V0, nv))))
     q = film_to_px(m, np.stack([u.ravel(), v.ravel()], 1)).reshape(*u.shape, 2)
     return spread(q[..., 0], nu, nv), spread(q[..., 1], nu, nv)
 
 
+def _strip_px(d: DisplayStrip, u: np.ndarray, v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(u, v) の、帯の中の画素の位置"""
+    return ((u - d.u0) * d.ppm - 0.5).astype(np.float32), ((v - V0) * d.ppm - 0.5).astype(np.float32)
+
+
 def read_strip(d: DisplayStrip, u: np.ndarray, v: np.ndarray) -> np.ndarray:
     """帯の (u, v) の明るさ。写真の外は OUTSIDE"""
-    return cv2.remap(d.ln_lum.astype(np.float32, copy=False), ((u - d.u0) * d.ppm - 0.5).astype(np.float32),
-                     ((v - V0) * d.ppm - 0.5).astype(np.float32), cv2.INTER_LINEAR,
+    return cv2.remap(d.ln_lum.astype(np.float32, copy=False), *_strip_px(d, u, v), cv2.INTER_LINEAR,
                      borderMode=cv2.BORDER_CONSTANT, borderValue=C.OUTSIDE)
+
+
+def off_photo(d: DisplayStrip, u: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """(u, v) の明るさが、写真の外か、外との境目にかかる画素。
+
+    境目の値は、帯を作るときと読むときの補間で OUTSIDE と混ざり、とても濃い像(白)に見える。混ざった値は
+    OUTSIDE_BELOW では分からないので、外を1画素広げてから、同じ位置を読む
+    """
+    outside = cv2.dilate((d.ln_lum < C.OUTSIDE_BELOW).view(np.uint8) * 255, np.ones((3, 3), np.uint8))
+    return cv2.remap(outside, *_strip_px(d, u, v), cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=255) > 0
 
 
 def cut_size(box: FrameBox, perforation: bool) -> tuple[float, float]:
