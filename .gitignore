@@ -39,6 +39,8 @@ Thumbs.db
 *.[tT][iI][fF][fF]
 *.[dD][nN][gG]
 !/src/filmscan135/**/*.png
+# 利用者向けの文書に載せる画面。写っているのは、tools/screenshots.py が計算で描いた絵だけ
+!/docs/images/*.png
 
 # filmscan135 の設定ファイル（写真のフォルダに作られる）
 filmscan135.json
