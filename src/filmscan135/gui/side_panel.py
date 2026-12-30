@@ -11,6 +11,7 @@ from ..app.sidecar import BLACK, GAMMA, WHITE
 from .controller import Controller, FrameView, Show
 from .grid_view import roll_switches
 from .parts import Slider, button, label, row
+from .strings import TONE_ALL_LATER
 
 TONES = (("gamma", "中間の明るさ", GAMMA), ("black", "黒の締まり", BLACK), ("white", "白の伸び", WHITE))
 
@@ -87,6 +88,9 @@ class SidePanel(QScrollArea):
         for b in (*self.turn, self.rest):
             b.setEnabled(v.can_rotate)
         self.reset.setEnabled(v.can_reset)
+        ready = self._controller.session.can_tone_all
+        self.tone_all.setEnabled(ready)
+        self.tone_all.setToolTip("" if ready else TONE_ALL_LATER)
         self.exclude.setChecked(v.excluded)
         r = self._controller.session.roll_settings
         self.perforation.setChecked(r.include_perforation)

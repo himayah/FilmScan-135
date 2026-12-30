@@ -9,10 +9,10 @@ from synth import half_scene, render
 
 from filmscan135.core.models import Confidence, FilmMap, FrameSettings
 from filmscan135.imaging import constants as C
-from filmscan135.imaging.film_end import cover_film_ends
+from filmscan135.imaging.film_end import cover_half_ends
 from filmscan135.imaging.lattice import film_to_px, px_to_film
 from filmscan135.imaging.names import frame_name, split_name
-from filmscan135.imaging.pipeline import analyze, analyze_photo, decide
+from filmscan135.imaging.pipeline import END_UNSEEN, OVERLAP, analyze, analyze_photo, decide, doubt_overlaps, move_edges
 from filmscan135.imaging.roll import compute_roll
 from filmscan135.imaging.row import Row, whole_frames
 from filmscan135.imaging.strip import V0
@@ -147,6 +147,47 @@ def test_end_of_the_film(tmp_path, center, end):
     assert off(s, a, d.box, center).max() < 0.15 and d.confidence is not Confidence.REVIEW
 
 
+def tight(margin, side=0.0, **change):
+    """孔の中心から margin [mm] 外までしか写っていない写真。side で上下にずらす"""
+    return half_scene(size=(1920, round((C.ROW_GAP + 2 * margin) * 32)), offset_mm=(0.0, side), **change)
+
+
+@pytest.mark.parametrize("margin, side", [(2.2, 0.0), (6.0, 4.2), (6.0, -4.2)], ids=["両側とも少し", "片側だけ", "反対側だけ"])
+def test_film_end_with_little_rebate(tmp_path, margin, side):
+    """送り穴の外側の余白が、一部か片側しか写っていなくても、写っている所だけで切り口を見つける"""
+    s = tight(margin, side, ends=(-np.inf, 3.0))
+    a, = analyze_photo(write(tmp_path, s), C.HALF)
+    cut, true = film_to_px(a.map, [(a.film_mid[1], MIDDLE)])[0], s.truth.to_px([(3.0, MIDDLE)])[0]
+    assert abs(cut[0] - true[0]) / s.ppm < 0.1 and a.film[0] == -np.inf and a.unsure == ()
+
+
+@pytest.mark.parametrize("end", [3.0, 17.5, 18.9])
+def test_film_end_without_rebate(tmp_path, end):
+    """余白が両側とも写っていなければ、切り口かコマの間かを決められない。そこにかかる枠は要確認にする"""
+    found = analyze_photo(write(tmp_path, tight(1.8, ends=(-np.inf, end))), C.HALF)
+    _, (first, last) = decided(found)
+    assert last.confidence is Confidence.REVIEW and END_UNSEEN in last.reasons
+    assert END_UNSEEN not in first.reasons and off(tight(1.8), found[0], first.box, -9.5).max() < 0.12
+
+
+def test_no_doubt_without_a_bright_place(tmp_path):
+    """余白が写っていなくても、透過光なみに明るい所がなければ、疑わない"""
+    found = analyze_photo(write(tmp_path, tight(1.8)), C.HALF)
+    _, results = decided(found)
+    assert len(found) == 2 and all(d.confidence is not Confidence.REVIEW for d in results)
+
+
+@pytest.mark.parametrize("shift, doubted", [(-1.0, False), (-3.0, True), (-20.0, True)])
+def test_overlapping_frames(tmp_path, shift, doubted):
+    """同じ写真の枠が近すぎれば、両方とも要確認にする。並びが入れ替わっていても同じ"""
+    items = analyze_photo(write(tmp_path, half_scene()), C.HALF)
+    _, (first, last) = decided(items)
+    last = replace(last, box=move_edges(last.box, {"L": shift, "R": shift}))
+    done = doubt_overlaps(items, {a.frame_id: d for a, d in zip(items, (first, last))})
+    assert [d.confidence is Confidence.REVIEW and d.reasons[-1] == OVERLAP for d in done.values()] == [doubted] * 2
+    assert [d.box for d in done.values()] == [first.box, last.box]
+
+
 def test_photo_without_holes(tmp_path):
     a, = analyze_photo(write(tmp_path, None), C.HALF)
     assert a.frame_id == "IMG_1.png|1" and a.map is None and a.error and a.size == (1920, 1300)
@@ -178,8 +219,12 @@ def test_bright_gap_is_not_a_film_end():
     for row in (0, C.ROW_GAP):
         hole = np.abs((u + C.PITCH / 2) % C.PITCH - C.PITCH / 2) < C.HOLE_L / 2
         x[np.ix_(np.abs(v - row) < C.HOLE_W / 2, hole)] = np.log(245.0)
-    _, film, _ = cover_film_ends(x.copy(), -29.0, (-29.0, 29.0), rebate=True)
-    assert film[1] > 28
+    _, film, _, unsure = cover_half_ends(x.copy(), -29.0, (-29.0, 29.0))
+    assert film[1] > 28 and unsure == ()
+    y = x.copy()
+    y[(v < -1.7) | (v > C.ROW_GAP + 1.7)] = np.log(C.GRAY_MIN)  # 余白が写っていなければ、切り口かもしれない
+    covered, film, _, unsure = cover_half_ends(y, -29.0, (-29.0, 29.0))
+    assert covered is y and film == (-np.inf, np.inf) and unsure == (pytest.approx((18.2, 19.8), abs=0.1),)
     x[:, u > 18.3] = np.log(245.0)
-    _, film, _ = cover_film_ends(x.copy(), -29.0, (-29.0, 29.0), rebate=True)
-    assert film[1] == pytest.approx(18.3, abs=0.3)
+    _, film, _, unsure = cover_half_ends(x.copy(), -29.0, (-29.0, 29.0))
+    assert film[1] == pytest.approx(18.3, abs=0.3) and unsure == ()

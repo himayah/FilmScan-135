@@ -124,8 +124,10 @@ def _run(o: argparse.Namespace, photos: list[Path], settings: RollSettings, out:
             print("画面で決めた設定(裏返し、確定、書き出さない、など)は使いません。必要なものは引数で指定してください")
         found: dict[str, list] = {}
         for a in workers.analyze(photos, cancel, FORMATS[settings.film_format]):
+            done = len(found)
             found.setdefault(a.path.name, []).append(strips.put(a))
-            _progress(f"解析しています {len(found)} / {len(photos)}", len(found) == len(photos))
+            if len(found) > done:  # 数えるのは写真。同じ写真の2コマ目では、行を出し直さない
+                _progress(f"解析しています {len(found)} / {len(photos)}", len(found) == len(photos))
         if cancel.is_set():
             print("中止しました。書き出したファイルはありません")
             return 1

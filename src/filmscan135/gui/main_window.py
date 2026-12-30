@@ -258,7 +258,7 @@ class MainWindow(QMainWindow):
         n, left = counts[Category.REVIEW], len(s.not_analyzed)
         text = (f"<span style='color:{theme.WARN}'>! 要確認 {n}</span>" if n
                 else f"<span style='color:{theme.OK}'>✓ 要確認なし</span>")
-        return f"{len(s.names)}コマ　{text}" + (f"　未解析 {left}" if left else "")
+        return f"{len(s.names)}コマ　{text}" + (f"　未解析 {left}枚" if left else "")
 
     # ------------------------------------------------------------ 操作
 

@@ -21,7 +21,7 @@ from filmscan135.app.roll_session import Category, RollSession
 from filmscan135.core.models import ToneSettings
 from filmscan135.gui import pictures, strings
 from filmscan135.imaging import constants as C
-from filmscan135.imaging.pipeline import analyze_photo
+from filmscan135.imaging.pipeline import analyze_photo, move_edges
 
 pytestmark = pytest.mark.usefixtures("local_data")
 
@@ -119,6 +119,33 @@ def test_changing_the_format(folder, made):
     s.close()
 
 
+def test_tone_to_all_waits_for_every_frame(folder, made):
+    """解析が残っていると、後から足すコマに効かないので、受け付けない。中止した後も同じ"""
+    s = RollSession(folder)
+    assert s.can_tone_all  # 通常サイズは、はじめから全コマが分かっている
+    s.set_roll(film_format="half")
+    finish(s, made, skip=["IMG_2.png"])
+    s.set_tone([FRAMES[0]], ToneSettings(1.8))
+    assert not s.can_tone_all and not s.tone_to_all(FRAMES[0]) and s.settings(FRAMES[1]).tone.gamma is None
+    finish(s, made)
+    assert s.can_tone_all and s.tone_to_all(FRAMES[0]) and {s.settings(n).tone.gamma for n in FRAMES} == {1.8}
+    s.close()
+
+
+def test_overlapping_frames_are_reviewed(folder, made, monkeypatch):
+    from filmscan135.app import roll_session
+    real = roll_session.decide
+
+    def decide(a, *rest):  # 2コマ目の枠が、1コマ目に寄った
+        d = real(a, *rest)
+        return replace(d, box=move_edges(d.box, {"L": -5.0, "R": -5.0})) if a.frame_id == FRAMES[1] else d
+
+    monkeypatch.setattr(roll_session, "decide", decide)
+    s = analyzed(folder, made)
+    assert [s.category(n) for n in FRAMES[:3]] == [Category.REVIEW, Category.REVIEW, Category.AUTO]
+    s.close()
+
+
 # ---------------------------------------------------------------- 書き出し
 
 
@@ -154,6 +181,16 @@ def test_cli(folder, tmp_path, capsys):
     assert sorted(p.name for p in out.iterdir()) == [
         "IMG_1_1_positive.jpg", "IMG_1_2_positive.jpg", "IMG_2_1_positive.jpg", "IMG_2_2_positive.jpg",
         "IMG_3_1_positive.jpg", "ハーフ_コンタクトシート.jpg"]
+
+
+def test_cli_progress_counts_photos(folder, tmp_path, capsys, monkeypatch):
+    """同じ写真の2コマ目では、進み具合の行を出し直さない"""
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    (folder / PHOTOS[3]).unlink()
+    (folder / PHOTOS[2]).unlink()
+    cli.main([str(folder), "--half", "--out", str(tmp_path / "out"), "--jobs", "1"])
+    text = capsys.readouterr().out
+    assert text.count("解析しています 1 / 2") == text.count("解析しています 2 / 2") == 1
 
 
 def test_strips_on_disk(folder, made, monkeypatch):
@@ -203,6 +240,23 @@ def test_window(w):
     assert c.current == FRAMES[0]
     settle(w)
     assert c.session.names == FRAMES and c.session.settings(FRAMES[1]).center_px is not None
+
+
+def test_unfinished_analysis_counts_photos(w):
+    """解析していない写真に何コマあるかは分からないので、写真の枚数で示す。明るさを全コマに当てはめるのも、そろってから"""
+    c = w.controller
+    w.open_frame(FRAMES[0])
+    settle(w)
+    assert w.frame.side.tone_all.isEnabled() and not w.frame.side.tone_all.toolTip()
+    f = c.session._frames[FRAMES[2]]  # 中止して、1枚残った
+    f.analysis = f.auto = f.decision = None
+    c.frames_changed.emit()
+    pause(0)
+    assert not w.frame.side.tone_all.isEnabled() and w.frame.side.tone_all.toolTip() == strings.TONE_ALL_LATER
+    assert w.count.text().endswith("未解析 1枚")
+    d = w.export_dialog()
+    assert "枠を決められないコマが 1コマ、まだ解析していない写真が 1枚あります" in d.missing.text()
+    d.deleteLater()
 
 
 def test_selection_stays_while_frames_appear(w):

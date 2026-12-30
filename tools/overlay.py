@@ -26,11 +26,11 @@ import numpy as np
 from common import EDGES, TRUTH_NAME, TruthError, draw_text, load_truth
 from PIL import Image
 
-from filmscan135.core.models import Confidence, EdgeSource, FrameAnalysis, FrameBox, FrameFormat, FrameSettings, RollValues
+from filmscan135.core.models import Confidence, EdgeSource, FrameAnalysis, FrameBox, FrameDecision, FrameFormat, FrameSettings, RollValues
 from filmscan135.imaging import constants as C
 from filmscan135.imaging.lattice import film_to_px, px_to_film
 from filmscan135.imaging.loader import list_images, load_rgb
-from filmscan135.imaging.pipeline import analyze_photo, decide
+from filmscan135.imaging.pipeline import analyze_photo, decide, doubt_overlaps
 from filmscan135.imaging.roll import compute_roll, mixed_film
 
 LONG_SIDE = 1600
@@ -87,9 +87,12 @@ def draw(rgb: np.ndarray, a: FrameAnalysis, box: FrameBox, truth: dict, text: st
     return draw_text(img, (12, 10), text, 26)
 
 
+def _decide(roll: RollValues, a: FrameAnalysis) -> FrameDecision:
+    return decide(a, roll, FrameSettings())
+
+
 def _finish(job) -> tuple[dict, dict[str, float], Confidence]:
-    a, roll, truth, out = job
-    d = decide(a, roll, FrameSettings())
+    a, d, truth, out = job
     row = {"コマ": a.frame_id, "確信度": d.confidence.name, "逆向き": d.turned, "理由": " / ".join(d.reasons)}
     if d.box is None:
         return row, {}, d.confidence
@@ -111,7 +114,8 @@ def process(folder: Path, truth: dict[str, dict] | None, out: Path, ex,
     items = [a for found in ex.map(partial(analyze_photo, fmt=fmt), list_images(folder)) for a in found]
     roll: RollValues = compute_roll(items)
     out.mkdir(parents=True, exist_ok=True)
-    done = list(ex.map(_finish, [(a, roll, (truth or {}).get(a.frame_id, {}), out) for a in items]))
+    found = doubt_overlaps(items, dict(zip([a.frame_id for a in items], ex.map(partial(_decide, roll), items))))
+    done = list(ex.map(_finish, [(a, found[a.frame_id], (truth or {}).get(a.frame_id, {}), out) for a in items]))
     with open(out / "検出結果.csv", "w", encoding="utf-8-sig", newline="") as f:
         names = list(dict.fromkeys(k for row, *_ in done for k in row))
         w = csv.DictWriter(f, names, restval="")

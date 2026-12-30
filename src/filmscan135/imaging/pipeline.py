@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from functools import cached_property
 from pathlib import Path
@@ -22,7 +23,7 @@ from ..core.models import (
     RollValues,
 )
 from . import constants as C
-from .film_end import cover_film_ends
+from .film_end import cover_film_ends, cover_half_ends
 from .frame_finder import coarse, refine_lr, refine_tb
 from .gap import darkness, gap_widths, is_disputed, refine_pair
 from .lattice import fit_lattice, px_to_film, wrap
@@ -55,6 +56,8 @@ WEAK_AND_WIDTH = "片側の縁が弱く、コマ長がほかのコマと違う"
 TB_FROM_ROLL = "上下辺ともロール値"
 NO_PHASE = "ロールの基準を求められない"
 BAD_LATTICE = "送り穴の並びが規格と合わない"
+END_UNSEEN = "送り穴の外側が写っていないので、フィルムの切り口かコマの間かを決められない"
+OVERLAP = "同じ写真の隣の枠と重なる"
 
 
 # ---------------------------------------------------------------- 第1パス
@@ -111,14 +114,14 @@ def _analyze_row(path: Path, gray: np.ndarray, fmt: FrameFormat) -> list[FrameAn
     def make_strip():
         u0, u1 = u_range(m, gray.shape)
         visible = visible_range(m, gray.shape)
-        return u0, u1, visible, *cover_film_ends(detection_strip(gray, m, u0, u1), u0, visible, rebate=True)
+        return u0, u1, visible, *cover_half_ends(detection_strip(gray, m, u0, u1), u0, visible)
 
-    u0, u1, visible, strip, film, _ = make_strip()
+    u0, u1, visible, strip, film, _, _ = make_strip()
     middle = float(px_to_film(m, (gray.shape[1] / 2, gray.shape[0] / 2))[0, 0])
     row = find_row(strip, u0, _seen(film, visible), middle, fmt)
     log.info("%s %s", path.name, row)
     m = replace(m, curl=row.curl)
-    u0, u1, visible, strip, film, film_mid = make_strip()
+    u0, u1, visible, strip, film, film_mid, unsure = make_strip()
     found = []
     for n, center in enumerate(whole_frames(row, _seen(film, visible), fmt), 1):
         a, b = max(u0, round(center) - C.ROW_STRIP), min(u1, round(center) + C.ROW_STRIP)
@@ -130,7 +133,7 @@ def _analyze_row(path: Path, gray: np.ndarray, fmt: FrameFormat) -> list[FrameAn
             frame_id=frame_name(path.name, n), path=path, size=(gray.shape[1], gray.shape[0]), map=m, lattice=info,
             u0=float(a), u1=float(b), visible=visible, strip=part.astype(np.float16), coarse_c=c.center,
             coarse_margin=c.margin, box0=FrameBox(left, right, top, bottom), film=film, film_mid=film_mid,
-            gaps=gap_widths(part, a, _seen(film, visible), left, right, fmt), format=fmt, around=center))
+            gaps=gap_widths(part, a, _seen(film, visible), left, right, fmt), format=fmt, around=center, unsure=unsure))
     return found
 
 
@@ -249,6 +252,8 @@ def decide(a: FrameAnalysis, roll: RollValues, s: FrameSettings) -> FrameDecisio
             reasons.append(NO_PHASE)
     if not lattice_ok(a.lattice):
         review.append(BAD_LATTICE)
+    if any(left.mid - C.END_UNSURE < end and start < right.mid + C.END_UNSURE for start, end in a.unsure):
+        review.append(END_UNSEEN)
     if review:
         conf = Confidence.REVIEW
 
@@ -256,6 +261,29 @@ def decide(a: FrameAnalysis, roll: RollValues, s: FrameSettings) -> FrameDecisio
     d = FrameDecision(box, conf, (*reasons, *review), turned)
     _log_decision(a, d, c, near)
     return d
+
+
+def doubt_overlaps(items: Sequence[FrameAnalysis], decisions: Mapping[str, FrameDecision]) -> dict[str, FrameDecision]:
+    """同じ写真の枠の中心が近すぎれば、両方とも要確認にした判定。どちらの位置が誤りかは分からない。
+
+    コマごとに探し直すので、像の中の線に引かれると、別々のコマの枠が同じ所に寄ることがある。通常サイズは
+    1枚に1コマなので、何も変わらない
+    """
+    settled, photos = dict(decisions), {}
+    for a in items:
+        if (d := settled[a.frame_id]).box is not None:
+            photos.setdefault(a.path, []).append((d.box.center, a.frame_id))
+    for frames in photos.values():
+        frames.sort()
+        for (u, name), (next_u, next_name) in zip(frames, frames[1:]):
+            if next_u - u >= C.ROW_NEAR:
+                continue
+            log.info("%s と %s の枠が重なる(中心の間隔 %.1fmm)", name, next_name, next_u - u)
+            for n in (name, next_name):
+                d = settled[n]
+                if OVERLAP not in d.reasons:
+                    settled[n] = replace(d, confidence=Confidence.REVIEW, reasons=(*d.reasons, OVERLAP))
+    return settled
 
 
 def _roll_widths(width: float) -> tuple[float, float]:

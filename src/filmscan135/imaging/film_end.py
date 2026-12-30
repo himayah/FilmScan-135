@@ -14,20 +14,31 @@ from .strip import V0
 
 _S = C.STRIP_PPM
 WHOLE = (-np.inf, np.inf)  # 切り口が写っていない
+Range = tuple[float, float]
 
 
-def cover_film_ends(strip: np.ndarray, u0: float, visible: tuple[float, float], rebate: bool = False,
-                    ) -> tuple[np.ndarray, tuple[float, float], tuple[float, float]]:
+def cover_film_ends(strip: np.ndarray, u0: float, visible: Range) -> tuple[np.ndarray, Range, Range]:
     """切り口より外を、すぐ内側の明るさで塗りつぶした帯と、フィルムのある長手方向の範囲 [mm] を2通り。
 
     1つ目の範囲の端は、コマの高さの中で最も内側に来る切り口の位置。2つ目は、コマの高さの中央での位置
     (切り口が傾いていると、この2つは違う)。切り口が写っていない側は ±inf で、両側ともなければ帯をそのまま返す。
-    rebate: 送り穴の外側の余白にも透過光が来ている所だけを、フィルムの外とみなす。ハーフ判ではコマの間が広く、
-    濃いコマに挟まれた間が、カメラの補正で透過光と同じくらい明るく写るため
     """
+    return _cover(strip, u0, visible, rebate=False)[:3]
+
+
+def cover_half_ends(strip: np.ndarray, u0: float, visible: Range) -> tuple[np.ndarray, Range, Range, tuple[Range, ...]]:
+    """ハーフ判の cover_film_ends。送り穴の外側の余白にも透過光が来ている所だけを、フィルムの外とみなす。
+
+    コマの間が広く、濃いコマに挟まれた間が、カメラの補正で透過光と同じくらい明るく写るため。最後の値は、余白が
+    両側とも写真に入っていないので、切り口かコマの間かを決められない長手方向の範囲 [mm]。塗りつぶさずに残す
+    """
+    return _cover(strip, u0, visible, rebate=True)
+
+
+def _cover(strip: np.ndarray, u0: float, visible: Range, rebate: bool) -> tuple[np.ndarray, Range, Range, tuple[Range, ...]]:
     levels = _light_level(strip, u0)
     if levels is None:
-        return strip, WHOLE, WHOLE
+        return strip, WHOLE, WHOLE, ()
     light, base = levels
     n = strip.shape[1]
     lit = strip > light
@@ -38,7 +49,7 @@ def cover_film_ends(strip: np.ndarray, u0: float, visible: tuple[float, float], 
     outside, partly = _outside_columns(lit[a:b])
     first, last = _light_box(strip, base - C.END_GAP_MIN, partly, a, b, first, last)
     if first >= last:
-        return strip, WHOLE, WHOLE
+        return strip, WHOLE, WHOLE, ()
     outside = outside[first:last]
     for side in (slice(None), slice(None, None, -1)):  # 端から続く列は、割合が低めでもフィルムの外
         outside[side][:int(np.argmin(np.append(partly[first:last][side], False)))] = True
@@ -46,10 +57,13 @@ def cover_film_ends(strip: np.ndarray, u0: float, visible: tuple[float, float], 
     runs = ends.reshape(-1, 2)
     border = (runs[:, 0] == first) | (runs[:, 1] == last)  # 写真の端で切れていて、本当はもっと続いている
     runs = runs[runs[:, 1] - runs[:, 0] >= np.where(border, C.END_RUN_AT_BORDER, C.END_RUN) * _S]
+    unsure = ()
     if rebate and len(runs):
-        runs = runs[[_is_off_film(lit, *r) for r in runs]]
+        off = [_is_off_film(lit, strip >= C.END_DARK, *r) for r in runs]
+        unsure = tuple((float(u0 + i / _S), float(u0 + j / _S)) for (i, j), x in zip(runs, off) if x is None)
+        runs = runs[[bool(x) for x in off]]
     if not len(runs):
-        return strip, WHOLE, WHOLE
+        return strip, WHOLE, WHOLE, unsure
 
     # 透過光で区切られた区間のうち、最も長いものがこのフィルム
     bounds = np.concatenate([[first], *runs, [last]]).reshape(-1, 2)
@@ -65,14 +79,18 @@ def cover_film_ends(strip: np.ndarray, u0: float, visible: tuple[float, float], 
                                           max(n - middle, n - begin - near), a, b)):
         strip, x, x_mid = found[0][:, ::-1], found[1], found[2]
         lo, lo_mid = float(u0 + (n - x) / _S), float(u0 + (n - x_mid) / _S)
-    return np.ascontiguousarray(strip), (lo, hi), (lo_mid, hi_mid)
+    return np.ascontiguousarray(strip), (lo, hi), (lo_mid, hi_mid), unsure
 
 
-def _is_off_film(lit: np.ndarray, i: int, j: int) -> bool:
-    """列 i〜j で、送り穴の外側の余白にも透過光が来ているか。コマの間なら、余白にはフィルムがある"""
+def _is_off_film(lit: np.ndarray, shown: np.ndarray, i: int, j: int) -> bool | None:
+    """列 i〜j で、送り穴の外側の余白にも透過光が来ているか。コマの間なら、余白にはフィルムがある。
+
+    余白のうち、写真に写っている(shown)所だけで調べる。両側とも写っていなければ、分からないので None
+    """
     near, far = C.END_REBATE
     rows = [slice(*(round((v - V0) * _S) for v in r)) for r in ((-far, -near), (C.ROW_GAP + near, C.ROW_GAP + far))]
-    return min(lit[r, i:j].mean() for r in rows) >= C.END_REBATE_LIT
+    share = [lit[r, i:j][seen].mean() for r in rows if (seen := shown[r, i:j]).mean() >= C.END_REBATE_SEEN]
+    return min(share) >= C.END_REBATE_LIT if share else None
 
 
 def _outside_columns(lit: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

@@ -15,7 +15,7 @@ from filmscan135.core.models import FrameSettings
 from filmscan135.imaging import constants as C
 from filmscan135.imaging.lattice import film_to_px
 from filmscan135.imaging.loader import list_images
-from filmscan135.imaging.pipeline import analyze_photo, decide
+from filmscan135.imaging.pipeline import analyze_photo, decide, doubt_overlaps
 from filmscan135.imaging.roll import compute_roll
 
 pytestmark = samples.marks("samples_half")
@@ -36,7 +36,7 @@ def results(folder: str, ex) -> tuple[dict, dict]:
     paths = list_images(samples.sample_folder() / folder)
     items = [a for found in ex.map(partial(analyze_photo, fmt=C.HALF), paths) for a in found]
     roll = compute_roll(items)
-    done = {a.frame_id: decide(a, roll, FrameSettings()) for a in items}
+    done = doubt_overlaps(items, {a.frame_id: decide(a, roll, FrameSettings()) for a in items})
     assert not any(d.turned for d in done.values())  # どちらのフィルムも、1つの向きに置いてある
     return ({a.frame_id: {"confidence": done[a.frame_id].confidence.value, "edges_px": _edges(a, done[a.frame_id].box)}
              for a in items}, {a.frame_id: a.lattice.px_per_mm for a in items})

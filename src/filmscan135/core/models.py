@@ -128,6 +128,7 @@ class FrameAnalysis:
     film_mid: tuple[float, float] = (-np.inf, np.inf)  # film と同じ範囲を、コマの高さの中央で。切り口が傾くと違う
     format: FrameFormat | None = None  # 判型。None=通常サイズ
     around: float | None = None  # コマを探す範囲の中央。None=写っている範囲の中央
+    unsure: tuple[tuple[float, float], ...] = ()  # 切り口かコマの間かを決められない、長手方向の範囲。ハーフ判だけ
 
 
 @dataclass(frozen=True)

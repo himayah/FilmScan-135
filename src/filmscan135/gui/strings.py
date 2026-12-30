@@ -30,6 +30,7 @@ PERFORATION = "パーフォレーションまで含める"
 PERFORATION_TIP = "このフォルダの全コマを、送り穴のある縁まで含めて切り出します。\nオフにすると、画像の部分だけを切り出します。"
 FILM = {"full": "通常サイズ", "half": "ハーフ判"}  # 判型。FrameFormat.name → 文言
 FILM_TIP = "このフォルダのコマの大きさ。通常サイズは36×24mm、ハーフ判は18×24mm。変えると、解析し直します。\nハーフ判では、1枚の写真に全体が写っているコマを、すべて切り出します。"
+TONE_ALL_LATER = "ハーフ判では、すべての写真の解析が終わると使えます。"
 FORMATS = "対応する形式: HEIC、JPEG、PNG、TIFF"
 CONDITIONS = """<p>スマートフォンで撮った、白黒ネガ(135)の写真のフォルダを選んでください。<br>1つのフォルダを、1本のフィルムとして扱います。</p>
 <p>きれいに切り出すための撮り方:</p>
@@ -59,6 +60,8 @@ REASONS: dict[str, tuple[str, str]] = {
     P.FILM_CUT: ("コマの途中でフィルムが切れています。", "残っている部分に" + _EDGES),
     P.END_DISAGREE: ("フィルムの切り口の近くで、コマの長さがほかのコマと違います。", _DRAG),
     P.END_HIDDEN: ("コマの縁が、フィルムの切り口に隠れているかもしれません。", _EDGES),
+    P.END_UNSEEN: ("送り穴の外側が写っていないので、フィルムの切り口とコマの間を見分けられません。", _EDGES),
+    P.OVERLAP: ("同じ写真の、隣のコマの枠と重なっています。", _DRAG),
     P.BAD_LATTICE: ("送り穴の並びがゆがんでいて、枠の位置がずれているかもしれません。", _DRAG),
     P.LEFT_INFERRED: ("片側の縁が弱いため、反対側の縁とほかのコマから推定しました。", ""),
     P.RIGHT_INFERRED: ("片側の縁が弱いため、反対側の縁とほかのコマから推定しました。", ""),
@@ -74,7 +77,7 @@ _THIN = "とても薄いコマです。"
 BLACK_FILM = "フィルムの端が写っていない部分は黒になります。"
 BLACK_PHOTO = "写真に写っていない部分は黒になります。"
 # 枠を左右にドラッグすると、信じなかった位置が使われるか、同じ推定に戻る理由。ほかの理由があっても、辺を動かすよう勧める
-_EDGES_ONLY = (P.NEIGHBOR_CONFLICT, P.END_HIDDEN)
+_EDGES_ONLY = (P.NEIGHBOR_CONFLICT, P.END_HIDDEN, P.END_UNSEEN)
 
 
 def explain(category: Category, frame: Frame | None, *, moved: bool = False, pending: bool = False,

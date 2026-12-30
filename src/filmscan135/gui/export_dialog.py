@@ -102,8 +102,8 @@ class ExportDialog(QDialog):
         self.warning.setText(f"<span style='color:{theme.WARN}'>! まだ確認していないコマが {n}コマあります。</span>"
                              "枠がずれている可能性があります。")
         self.include.setItemText(0, f"確認していない {n}コマを除いて書き出す")
-        missing = [f"{text} {k}コマ" for text, k in (("枠を決められないコマが", len(plan.no_frame)),
-                                                  ("まだ解析していないコマが", len(s.not_analyzed))) if k]
+        missing = [f"{text} {k}{unit}" for text, k, unit in (  # 解析していない写真に何コマあるかは、ハーフ判では分からない
+            ("枠を決められないコマが", len(plan.no_frame), "コマ"), ("まだ解析していない写真が", len(s.not_analyzed), "枚")) if k]
         self.missing.setText("、".join(missing) + "あります。書き出しません。")
         self.missing.setVisible(bool(missing))
         names = {j.analysis.frame_id for j in plan.jobs}

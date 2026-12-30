@@ -158,7 +158,7 @@ def test_stop_and_resume(opener, workers, folder):
     assert w.count.text() == "中止しています…" and not w.stop.isEnabled()
     gate.set()
     settle(w)
-    assert c.session.not_analyzed == [HIGH3, HIGH4] and "未解析 2" in w.count.text() and w.resume.isVisible()
+    assert c.session.not_analyzed == [HIGH3, HIGH4] and "未解析 2枚" in w.count.text() and w.resume.isVisible()
     show(w, HIGH4)
     assert "まだ解析していません" in w.frame.text.text() and not w.frame.side.turn[0].isEnabled()
     w.resume.click()

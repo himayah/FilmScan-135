@@ -34,7 +34,7 @@ from ..imaging import constants as C
 from ..imaging.lattice import film_to_px, px_to_film
 from ..imaging.loader import list_images
 from ..imaging.names import frame_name, split_name
-from ..imaging.pipeline import candidates, decide, move_edges
+from ..imaging.pipeline import candidates, decide, doubt_overlaps, move_edges
 from ..imaging.render import auto_turns, valid_quad
 from ..imaging.roll import compute_roll
 from .batch import ExportPlan, Frame, output_folder, plan_export, total_turns
@@ -106,7 +106,7 @@ class SettleJob:
             auto[name] = _decide(self.strips, a, roll, None) or _BROKEN
             if name in self.centers and (d := _decide(self.strips, a, roll, self.centers[name])):
                 placed[name] = {self.centers[name]: d}
-        return Settled(roll, auto, placed)
+        return Settled(roll, doubt_overlaps(self.analyses, auto), placed)
 
 
 @dataclass(frozen=True, eq=False)
@@ -580,9 +580,14 @@ class RollSession:
             raise ValueError(f"tone: {tone}")
         return self._change({n: {"tone": ToneSettings(gamma, black, white)} for n in names}, gesture)
 
+    @property
+    def can_tone_all(self) -> bool:
+        """全コマがそろっている。ハーフ判では、写真を解析するまでコマの数が分からず、後から足したコマに効かない"""
+        return self.format == C.FULL or not self.not_analyzed
+
     def tone_to_all(self, name: str) -> bool:
         """明るさを、全コマに適用"""
-        return self.set_tone(self.names, self._frames[name].settings.tone)
+        return self.can_tone_all and self.set_tone(self.names, self._frames[name].settings.tone)
 
     def set_exclude(self, names: Iterable[str], exclude: bool) -> bool:
         return self._change({n: {"exclude": bool(exclude)} for n in names})
