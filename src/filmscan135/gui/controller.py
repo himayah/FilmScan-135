@@ -20,7 +20,6 @@ from ..app.batch import ContactSheet, ExportJob, ExportResult, Workers
 from ..app.roll_session import Category, DecideJob, RollSession, SettleJob, Settled
 from ..core.exceptions import FilmScanError, SettingsSaveError
 from ..core.models import FrameAnalysis, FrameBox, FrameDecision, RollSettings, ToneSettings
-from ..imaging import constants as C
 from ..imaging.names import split_name
 from ..imaging.pipeline import move_edges
 from ..imaging.render import outside_photo, valid_quad
@@ -212,8 +211,7 @@ class Controller(QObject):
         self._failed.clear()
         self._after()
         n, left = s.counts()[Category.REVIEW], len(s.not_analyzed)
-        unit = "コマ" if s.format == C.FULL else "枚"  # ハーフ判では、解析していない写真に何コマあるか分からない
-        self.message.emit((f"解析を中止しました。残りは {left}{unit}です。" if left else "解析が終わりました。")
+        self.message.emit((f"解析を中止しました。残りは {left}枚です。" if left else "解析が終わりました。")
                           + (f"要確認が {n}コマあります。" if n else "要確認のコマはありません。"))
 
     def stop_analysis(self) -> None:

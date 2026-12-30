@@ -30,7 +30,8 @@ def cover_half_ends(strip: np.ndarray, u0: float, visible: Range) -> tuple[np.nd
     """ハーフ判の cover_film_ends。送り穴の外側の余白にも透過光が来ている所だけを、フィルムの外とみなす。
 
     コマの間が広く、濃いコマに挟まれた間が、カメラの補正で透過光と同じくらい明るく写るため。最後の値は、余白が
-    両側とも写真に入っていないので、切り口かコマの間かを決められない長手方向の範囲 [mm]。塗りつぶさずに残す
+    両側とも写っていない(写真の外か、ホルダーなどに隠れた)ので、切り口かコマの間かを決められない長手方向の
+    範囲 [mm]。塗りつぶさずに残す
     """
     return _cover(strip, u0, visible, rebate=True)
 
@@ -59,7 +60,8 @@ def _cover(strip: np.ndarray, u0: float, visible: Range, rebate: bool) -> tuple[
     runs = runs[runs[:, 1] - runs[:, 0] >= np.where(border, C.END_RUN_AT_BORDER, C.END_RUN) * _S]
     unsure = ()
     if rebate and len(runs):
-        off = [_is_off_film(lit, strip >= C.END_DARK, *r) for r in runs]
+        shown = strip >= base - C.END_GAP_MIN  # 未露光部より暗い所は、写真の外か、ホルダーなどに隠れた所
+        off = [_is_off_film(lit, shown, *r) for r in runs]
         unsure = tuple((float(u0 + i / _S), float(u0 + j / _S)) for (i, j), x in zip(runs, off) if x is None)
         runs = runs[[bool(x) for x in off]]
     if not len(runs):

@@ -170,6 +170,37 @@ def test_film_end_without_rebate(tmp_path, end):
     assert END_UNSEEN not in first.reasons and off(tight(1.8), found[0], first.box, -9.5).max() < 0.12
 
 
+def shaded(scene, sides, gray, margin=1.8):
+    """孔の中心から margin [mm] より外を、ホルダーなどで隠した写真。sides: 隠す側(0 = 上、1 = 下)"""
+    img = render(scene).copy()
+    top, bottom = (int(scene.truth.to_px([(0, v)])[0][1]) for v in (-margin, C.ROW_GAP + margin))
+    for side in sides:
+        img[(slice(None, top), slice(bottom, None))[side]] = gray
+    return img
+
+
+@pytest.mark.parametrize("gray", [6, 20, 90])
+@pytest.mark.parametrize("end", [17.0, 17.5, 19.0])
+def test_film_end_under_a_holder(tmp_path, end, gray):
+    """送り穴の外側が両側とも隠れて暗く写っていれば、写っていないのと同じく要確認にする"""
+    p = tmp_path / "IMG_1.png"
+    cv2.imencode(".png", shaded(half_scene(ends=(-np.inf, end)), (0, 1), gray))[1].tofile(p)
+    found = analyze_photo(p, C.HALF)
+    _, (first, last) = decided(found)
+    assert last.confidence is Confidence.REVIEW and END_UNSEEN in last.reasons
+    assert END_UNSEEN not in first.reasons and off(half_scene(), found[0], first.box, -9.5).max() < 0.12
+
+
+@pytest.mark.parametrize("side", [0, 1])
+def test_film_end_with_one_side_hidden(tmp_path, side):
+    """片側だけ隠れていれば、見えている側で切り口を見つける"""
+    s, p = half_scene(ends=(-np.inf, 3.0)), tmp_path / "IMG_1.png"
+    cv2.imencode(".png", shaded(s, (side,), 20))[1].tofile(p)
+    a, = analyze_photo(p, C.HALF)
+    cut, true = film_to_px(a.map, [(a.film_mid[1], MIDDLE)])[0], s.truth.to_px([(3.0, MIDDLE)])[0]
+    assert abs(cut[0] - true[0]) / s.ppm < 0.1 and a.film[0] == -np.inf and a.unsure == ()
+
+
 def test_no_doubt_without_a_bright_place(tmp_path):
     """余白が写っていなくても、透過光なみに明るい所がなければ、疑わない"""
     found = analyze_photo(write(tmp_path, tight(1.8)), C.HALF)
