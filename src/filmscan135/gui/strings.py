@@ -9,6 +9,7 @@ from ..app.batch import Frame
 from ..app.roll_session import Category
 from ..core.models import Confidence
 from ..imaging import pipeline as P
+from ..imaging.names import split_name
 
 APP = "filmscan135"
 
@@ -27,6 +28,8 @@ NO_BOX = "枠を検出できません"
 MIRROR = "裏返し(文字が鏡文字のとき)"
 PERFORATION = "パーフォレーションまで含める"
 PERFORATION_TIP = "このフォルダの全コマを、送り穴のある縁まで含めて切り出します。\nオフにすると、画像の部分だけを切り出します。"
+FILM = {"full": "通常サイズ", "half": "ハーフ判"}  # 判型。FrameFormat.name → 文言
+FILM_TIP = "このフォルダのコマの大きさ。通常サイズは36×24mm、ハーフ判は18×24mm。変えると、解析し直します。\nハーフ判では、1枚の写真に全体が写っているコマを、すべて切り出します。"
 FORMATS = "対応する形式: HEIC、JPEG、PNG、TIFF"
 CONDITIONS = """<p>スマートフォンで撮った、白黒ネガ(135)の写真のフォルダを選んでください。<br>1つのフォルダを、1本のフィルムとして扱います。</p>
 <p>きれいに切り出すための撮り方:</p>
@@ -36,6 +39,7 @@ CONDITIONS = """<p>スマートフォンで撮った、白黒ネガ(135)の写�
 <li>フィルムの表裏を、フォルダの中でそろえる(180度の回転は混ざってもかまいません)</li>
 <li>模様のない、明るく均一な面の上で撮る</li>
 </ul>
+<p>ハーフ判のフィルムは、開いた後に、「フィルム」メニューで「ハーフ判」を選びます。1枚の写真に2コマ写してもかまいません。</p>
 <p>元の写真は変更しません。</p>"""
 
 _DRAG = "枠が合っていれば確定、ずれていれば枠を左右にドラッグして合わせてください。"
@@ -121,6 +125,8 @@ def some(names: Sequence[str], limit: int = 5) -> str:
 
 
 def title(name: str, names: Sequence[str]) -> str:
-    """画面に出すコマの名前。拡張子だけが違う写真があるときは、拡張子も付ける"""
-    stem = PurePath(name).stem
-    return name if sum(PurePath(n).stem == stem for n in names) > 1 else stem
+    """画面に出すコマの名前。拡張子だけが違う写真があるときは、拡張子も付ける。ハーフ判では、書き出す名前と同じ番号を付ける"""
+    photo, number = split_name(name)
+    stem = PurePath(photo).stem
+    clash = any(p != photo and PurePath(p).stem == stem for p in (split_name(n)[0] for n in names))
+    return (photo if clash else stem) + (f"_{number}" if number else "")

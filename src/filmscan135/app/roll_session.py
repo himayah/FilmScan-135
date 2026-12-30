@@ -24,6 +24,7 @@ from ..core.models import (
     FrameAnalysis,
     FrameBox,
     FrameDecision,
+    FrameFormat,
     FrameSettings,
     RollSettings,
     RollValues,
@@ -32,6 +33,7 @@ from ..core.models import (
 from ..imaging import constants as C
 from ..imaging.lattice import film_to_px, px_to_film
 from ..imaging.loader import list_images
+from ..imaging.names import frame_name, split_name
 from ..imaging.pipeline import candidates, decide, move_edges
 from ..imaging.render import auto_turns, valid_quad
 from ..imaging.roll import compute_roll
@@ -182,16 +184,39 @@ class RollSession:
         self._absent = dict(loaded.items)  # フォルダにない写真の設定。消さずに残す
         self._frames: dict[str, _State] = {}
         self._take_photos()
-        self._strips = StripStore(len(self.photos))
+        self._strips = self._new_strips()
+
+    @property
+    def format(self) -> FrameFormat:
+        return C.FORMATS[self.roll_settings.film_format]
+
+    def _new_strips(self) -> StripStore:
+        return StripStore(len(self.photos) * (1 if self.format == C.FULL else 2))
 
     def _take_photos(self) -> None:
+        """写真1枚に1コマを用意する。ハーフ判で写っているコマの数は、解析するまで分からないので、後で足す(_add_frame)"""
         for name, f in self._frames.items():
             if f.settings != _AUTO:
                 self._absent[name] = Item(f.settings, f.source)
         self._frames = {}
         for p in self.photos:
-            item = self._absent.pop(p.name, None)
-            self._frames[p.name] = _State(p, item.settings, item.source) if item else _State(p)
+            name = p.name if self.format == C.FULL else frame_name(p.name, 1)
+            self._frames[name] = self._new_state(name, p)
+
+    def _new_state(self, name: str, path: Path) -> _State:
+        item = self._absent.pop(name, None)
+        return _State(path, item.settings, item.source) if item else _State(path)
+
+    def _add_frame(self, name: str) -> None:
+        """同じ写真の、1つ前の番号のコマの後ろに足す"""
+        photo, number = split_name(name)
+        before = frame_name(photo, number - 1)
+        frames = {}
+        for n, f in self._frames.items():
+            frames[n] = f
+            if n == before:
+                frames[name] = self._new_state(name, f.path)
+        self._frames = frames
 
     def close(self) -> None:
         """一時ファイルを消す。設定は保存しない"""
@@ -217,7 +242,7 @@ class RollSession:
         self.analyzing = self._collecting = False
         self._history.clear()
         self._take_photos()
-        self._strips = StripStore(len(self.photos))
+        self._strips = self._new_strips()
 
     def start_analysis(self) -> list[Path]:
         """解析を始める、または中止した解析を再開する。まだ解析していない写真を返す"""
@@ -227,7 +252,11 @@ class RollSession:
 
     def add_analysis(self, session: int, a: FrameAnalysis) -> bool:
         """第1パスの結果を1つ受け取る。settle_job の後に届いたものは受け取らず、未解析のまま残す"""
-        if session != self.number or not self._collecting or self._frames[a.frame_id].analysis is not None:
+        if session != self.number or not self._collecting:
+            return False
+        if a.frame_id not in self._frames:
+            self._add_frame(a.frame_id)
+        if self._frames[a.frame_id].analysis is not None:
             return False
         f = self._frames[a.frame_id]
         self._check_source(f, a)
@@ -561,7 +590,8 @@ class RollSession:
     def set_roll(self, **changes) -> bool:
         """フォルダ全体の設定。履歴には入れない。
 
-        選べない値と、書き出し先が写真のフォルダのときは ValueError。設定は元のまま残る
+        選べない値と、書き出し先が写真のフォルダのときは ValueError。設定は元のまま残る。
+        判型(film_format)を変えると、コマの分け方が変わるので、解析の結果も捨てる。前の判型での設定は残る
         """
         new = replace(self.roll_settings, **changes)
         if new == self.roll_settings:
@@ -572,8 +602,12 @@ class RollSession:
         if new.include_perforation != self.roll_settings.include_perforation:
             for f in self._frames.values():
                 f.generation += 1
+        other = new.film_format != self.roll_settings.film_format
         self.roll_settings = new
         self._dirty = True
+        if other:
+            self.replaced, self.unapproved = [], []
+            self.discard_analysis()
         return True
 
     # ------------------------------------------------------------ 履歴

@@ -7,6 +7,7 @@
 辺ごとに、だいたいの位置をクリックして拡大し、縁の上をもう一度クリックする。縁の線の上ならどこでもよい。
 1コマ終わるごとに保存し、次に起動したときは続きから始まる。
 --review は、前の記録を1コマずつ見直す。直す辺だけを選んで記録し直せる。前の記録は「正解_見直し前.json」に残す。
+--half は、ハーフ判のフォルダ。全体が写っているコマを、帯の左から順に記録する(ファイル名で指定すると、その写真の全コマ)。
 記録したときと大きさの違う写真は、前の記録の位置が合わないので、見直さずに飛ばす(--redo で記録し直す)。
 """
 
@@ -22,9 +23,12 @@ import numpy as np
 from common import EDGES, TRUTH_NAME, TruthError, draw_text, load_truth, save_truth
 
 from filmscan135.core.exceptions import FilmScanError
-from filmscan135.core.models import FilmMap
+from filmscan135.core.models import FilmMap, FrameFormat
+from filmscan135.imaging.constants import FULL, HALF
 from filmscan135.imaging.lattice import film_to_px, fit_lattice, px_to_film, resample
 from filmscan135.imaging.loader import encoded_gray, list_images, load_rgb
+from filmscan135.imaging.names import split_name
+from filmscan135.imaging.pipeline import analyze_photo
 from filmscan135.imaging.strip import V0, V1, u_range
 
 WINDOW = "annotate"
@@ -250,7 +254,7 @@ def annotate(a: Annotator, title: str) -> bool:
 
 
 def run(folder: Path, out: Path, redo: list[str], window: tuple[int, int], review: list[str] | None = None,
-        start: str | None = None) -> int:
+        start: str | None = None, fmt: FrameFormat = FULL) -> int:
     """review: 見直すファイル名。空なら全部、None なら見直しをしない"""
     paths = list_images(folder)
     if not paths:
@@ -261,23 +265,29 @@ def run(folder: Path, out: Path, redo: list[str], window: tuple[int, int], revie
         print("指定したファイルがありません:", ", ".join(sorted(unknown)))
         return 1
     frames = load_truth(out)
+    if fmt == FULL:
+        items = [(p.name, p) for p in paths]
+    else:
+        print("写っているコマを数えています…")
+        items = [(a.frame_id, p) for p in paths for a in analyze_photo(p, fmt)]
     done = {name for name, f in frames.items() if all(k in f for k in EDGES)}
     if review is None:
-        todo = [p for p in paths if p.name in redo or p.name not in done]
+        todo = [(n, p) for n, p in items if p.name in redo or n not in done]
     else:
-        todo = [p for p in paths if p.name in done and (not review or p.name in review)]
+        todo = [(n, p) for n, p in items if n in done and (not review or p.name in review)]
         backup = out.with_name(f"{out.stem}_見直し前{out.suffix}")
         first = load_truth(backup)
         if todo and frames.keys() - first.keys():  # 2回目からは、後で記録したコマだけを加え、最初の記録を残す
             save_truth(backup, {**frames, **first})
     if start:
-        todo = [p for p in todo if paths.index(p) >= [q.name for q in paths].index(start)]
-    print(f"{len(paths)}枚のうち、{'見直すのは' if review is not None else '残り'}{len(todo)}枚。保存先: {out}")
-    for i, p in enumerate(todo, 1):
+        todo = [(n, p) for n, p in todo if paths.index(p) >= [q.name for q in paths].index(start)]
+    print(f"{len(items)}{'枚' if fmt == FULL else 'コマ'}のうち、{'見直すのは' if review is not None else '残り'}"
+          f"{len(todo)}{'枚' if fmt == FULL else 'コマ'}。保存先: {out}")
+    for i, (name, p) in enumerate(todo, 1):
         try:
             gray = encoded_gray(load_rgb(p))
             size = [gray.shape[1], gray.shape[0]]
-            if review is not None and list(frames[p.name]["size"]) != size:
+            if review is not None and list(frames[name]["size"]) != size:
                 print(f"{p.name}: 写真の大きさが、記録したときと違います。前の記録は使えないので飛ばします"
                       f"(記録し直すには --redo {p.name})")
                 continue
@@ -287,13 +297,15 @@ def run(folder: Path, out: Path, redo: list[str], window: tuple[int, int], revie
             continue
         a = Annotator(gray, m, window)
         if review is not None:
-            a.marks = {k: frames[p.name][k] and tuple(frames[p.name][k]) for k in EDGES}
-        if not annotate(a, f"{p.name} ({i}/{len(todo)})"):
+            a.marks = {k: frames[name][k] and tuple(frames[name][k]) for k in EDGES}
+        number = split_name(name)[1]
+        which = "" if number is None else f" 全体が写っているコマの、左から{number}つ目"
+        if not annotate(a, f"{p.name}{which} ({i}/{len(todo)})"):
             print("終了しました。途中のコマは保存していません")
             if review is not None:
                 print("続きから見直すには、--review に加えて --from", p.name)
             break
-        frames[p.name] = {"size": size, **a.marks}
+        frames[name] = {"size": size, **a.marks}
         save_truth(out, frames)
     else:
         print("すべて終わりました")
@@ -309,13 +321,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--review", nargs="*", metavar="ファイル名", help="前の記録を見直す(名前を省くと全部)")
     ap.add_argument("--from", dest="start", metavar="ファイル名", help="この写真から始める")
     ap.add_argument("--window", type=int, nargs=2, default=(1400, 860), metavar=("幅", "高さ"), help="窓の大きさ")
+    ap.add_argument("--half", action="store_true", help="ハーフ判のフォルダ")
     a = ap.parse_args(argv)
     if not a.folder.is_dir():
         ap.error(f"フォルダがありません: {a.folder}")
     if a.redo and a.review is not None:
         ap.error("--redo(記録し直す)と --review(前の記録を見直す)は、一緒に指定できません")
     try:
-        return run(a.folder, a.out or a.folder / TRUTH_NAME, a.redo, tuple(a.window), a.review, a.start)
+        return run(a.folder, a.out or a.folder / TRUTH_NAME, a.redo, tuple(a.window), a.review, a.start,
+                   HALF if a.half else FULL)
     except TruthError as ex:  # 読めない記録を上書きしない
         print(ex)
         return 1

@@ -40,7 +40,7 @@ class StripStore:
             log.warning("帯の一時フォルダを作れないので、メモリに置く: %s", ex)
 
     def _path(self, a: FrameAnalysis) -> Path:
-        return self._folder / f"{a.frame_id}.npy"
+        return self._folder / f"{a.frame_id.replace('|', '_')}.npy"  # | はファイル名に使えない
 
     def put(self, a: FrameAnalysis) -> FrameAnalysis:
         """帯をファイルに移し、帯を持たない解析結果を返す。移さないとき、移せないときは、そのまま返す"""

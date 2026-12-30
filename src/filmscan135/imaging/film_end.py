@@ -16,12 +16,14 @@ _S = C.STRIP_PPM
 WHOLE = (-np.inf, np.inf)  # 切り口が写っていない
 
 
-def cover_film_ends(strip: np.ndarray, u0: float, visible: tuple[float, float],
+def cover_film_ends(strip: np.ndarray, u0: float, visible: tuple[float, float], rebate: bool = False,
                     ) -> tuple[np.ndarray, tuple[float, float], tuple[float, float]]:
     """切り口より外を、すぐ内側の明るさで塗りつぶした帯と、フィルムのある長手方向の範囲 [mm] を2通り。
 
     1つ目の範囲の端は、コマの高さの中で最も内側に来る切り口の位置。2つ目は、コマの高さの中央での位置
-    (切り口が傾いていると、この2つは違う)。切り口が写っていない側は ±inf で、両側ともなければ帯をそのまま返す
+    (切り口が傾いていると、この2つは違う)。切り口が写っていない側は ±inf で、両側ともなければ帯をそのまま返す。
+    rebate: 送り穴の外側の余白にも透過光が来ている所だけを、フィルムの外とみなす。ハーフ判ではコマの間が広く、
+    濃いコマに挟まれた間が、カメラの補正で透過光と同じくらい明るく写るため
     """
     levels = _light_level(strip, u0)
     if levels is None:
@@ -44,6 +46,8 @@ def cover_film_ends(strip: np.ndarray, u0: float, visible: tuple[float, float],
     runs = ends.reshape(-1, 2)
     border = (runs[:, 0] == first) | (runs[:, 1] == last)  # 写真の端で切れていて、本当はもっと続いている
     runs = runs[runs[:, 1] - runs[:, 0] >= np.where(border, C.END_RUN_AT_BORDER, C.END_RUN) * _S]
+    if rebate and len(runs):
+        runs = runs[[_is_off_film(lit, *r) for r in runs]]
     if not len(runs):
         return strip, WHOLE, WHOLE
 
@@ -51,15 +55,24 @@ def cover_film_ends(strip: np.ndarray, u0: float, visible: tuple[float, float],
     bounds = np.concatenate([[first], *runs, [last]]).reshape(-1, 2)
     begin, end = bounds[np.argmax(bounds[:, 1] - bounds[:, 0])]
     middle = int(begin + end) // 2
+    near = round(C.END_REACH * _S) if rebate else n  # コマの間も明るいので、切り口の近くだけを測る
     lo, hi = WHOLE
     lo_mid, hi_mid = WHOLE
-    if end < last and (found := _cover_right(strip, _lit_beyond(lit, end, last), middle, a, b)):
+    if end < last and (found := _cover_right(strip, _lit_beyond(lit, end, last), max(middle, end - near), a, b)):
         strip, x, x_mid = found
         hi, hi_mid = float(u0 + x / _S), float(u0 + x_mid / _S)
-    if begin > first and (found := _cover_right(strip[:, ::-1], _lit_beyond(lit[:, ::-1], n - begin, n - first), n - middle, a, b)):
+    if begin > first and (found := _cover_right(strip[:, ::-1], _lit_beyond(lit[:, ::-1], n - begin, n - first),
+                                          max(n - middle, n - begin - near), a, b)):
         strip, x, x_mid = found[0][:, ::-1], found[1], found[2]
         lo, lo_mid = float(u0 + (n - x) / _S), float(u0 + (n - x_mid) / _S)
     return np.ascontiguousarray(strip), (lo, hi), (lo_mid, hi_mid)
+
+
+def _is_off_film(lit: np.ndarray, i: int, j: int) -> bool:
+    """列 i〜j で、送り穴の外側の余白にも透過光が来ているか。コマの間なら、余白にはフィルムがある"""
+    near, far = C.END_REBATE
+    rows = [slice(*(round((v - V0) * _S) for v in r)) for r in ((-far, -near), (C.ROW_GAP + near, C.ROW_GAP + far))]
+    return min(lit[r, i:j].mean() for r in rows) >= C.END_REBATE_LIT
 
 
 def _outside_columns(lit: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -117,8 +130,12 @@ def _light_level(strip: np.ndarray, u0: float) -> tuple[np.ndarray, float] | Non
     if len(light) < C.END_LIGHT_MIN or not base:
         return None
     light, base = np.array(light), np.array(base)
+    # 切り口の外では、穴の間も透過光になる。半分より広くフィルムの外が写っていても、未露光部だけで明るさを決める
+    film = base[base[:, 2] < np.median(light[:, 2]) - C.END_GAP_MIN, 2]
+    if not len(film):
+        return None
     # ライトボックスの外などの暗い所は透過光ではない。混ぜると、当てはめる平面が傾く
-    light = light[light[:, 2] > np.median(base[:, 2])]
+    light = light[light[:, 2] > np.median(film)]
     if len(light) < C.END_LIGHT_MIN:
         return None
 
@@ -127,13 +144,14 @@ def _light_level(strip: np.ndarray, u0: float) -> tuple[np.ndarray, float] | Non
 
     coef, _ = _robust(terms(light[:, 0], light[:, 1]), light[:, 2], C.END_LIGHT_NOISE)
     gap = terms(base[:, 0], base[:, 1]) @ coef - base[:, 2]
-    gap = gap[gap > C.END_GAP_MIN]  # 切り口の外では、穴の間も透過光になる
+    base = base[gap > C.END_GAP_MIN, 2]
+    gap = gap[gap > C.END_GAP_MIN]
     if len(gap) < C.END_BASE_MIN:
         return None
     half = min(float(np.percentile(gap, 25)), C.END_GAP_MAX) / 2  # かぶった所では差が大きくなるので、小さい方を使う
     u, v = u0 + (np.arange(n) + 0.5) / _S, V0 + (np.arange(h) + 0.5) / _S
     level = (coef[0] + coef[1] * u / 25 + (coef[2] * v / C.ROW_GAP)[:, None] - half).astype(np.float32)
-    return level, float(np.median(base[:, 2]))
+    return level, float(np.median(base))
 
 
 def _sample(strip: np.ndarray, u0: float, u: float, v: float) -> float | None:
@@ -164,7 +182,10 @@ def _lit_beyond(lit: np.ndarray, end: int, last: int) -> np.ndarray:
 
 def _cover_right(strip: np.ndarray, lit: np.ndarray, middle: int, a: int, b: int,
                  ) -> tuple[np.ndarray, float, float] | None:
-    """右側の切り口より外を塗りつぶす。(帯, 最も内側の切り口の列, 中央の行での列)。a〜b は、切り口を測る行の範囲"""
+    """右側の切り口より外を塗りつぶす。(帯, 最も内側の切り口の列, 中央の行での列)。
+
+    middle: 切り口を探し始める列。a〜b は、切り口を測る行の範囲
+    """
     m, k, f = round(C.BAND * _S), round(C.END_RUN * _S), round(C.END_FILL * _S)
     n_bands = (b - a) // m
     bands = lit[a:a + n_bands * m, middle:].reshape(n_bands, m, -1).mean(1) > 0.5

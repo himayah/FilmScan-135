@@ -249,9 +249,11 @@ def film_ends(L, u0, vis):
             for k, q in ((i, light), (i + .5, base)):                       # 穴の中=透過光、穴の間=未露光部
                 x = sample(k * P, v_); q += [] if x is None else [(k * P, v_, x)]
     if not light or not base: return L, WHOLE, WHOLE
-    q, b = np.array(light), np.array(base); b_ = b; q = q[q[:, 2] > np.median(b[:, 2])]      # ライトボックスの外などの暗い所は、透過光ではない
+    q, b = np.array(light), np.array(base); z = b[b[:, 2] < np.median(q[:, 2]) - END_GAP[0], 2]      # 切り口の外では、穴の間も透過光。未露光部だけを使う
+    if not len(z): return L, WHOLE, WHOLE
+    q = q[q[:, 2] > np.median(z)]      # ライトボックスの外などの暗い所は、透過光ではない
     if len(q) < 6: return L, WHOLE, WHOLE
-    X = lambda a, b: np.stack([np.ones_like(a), a / 25, b / D], -1); c = robust(X(q[:, 0], q[:, 1]), q[:, 2], .01); gap = X(b[:, 0], b[:, 1]) @ c - b[:, 2]; gap = gap[gap > END_GAP[0]]
+    X = lambda a, b: np.stack([np.ones_like(a), a / 25, b / D], -1); c = robust(X(q[:, 0], q[:, 1]), q[:, 2], .01); gap = X(b[:, 0], b[:, 1]) @ c - b[:, 2]; b_ = b[gap > END_GAP[0]]; gap = gap[gap > END_GAP[0]]
     if len(gap) < 3: return L, WHOLE, WHOLE
     lit = L > np.float32(c[0] + c[1] * u / 25 + (c[2] * v / D)[:, None] - min(np.percentile(gap, 25), END_GAP[1]) / 2)
     a, b = round((2.4 + 4.5) * S), round((25.8 + 4.5) * S); seen = np.flatnonzero((u > vis[0]) & (u < vis[1])); s0, s1 = seen[0], seen[-1] + 1

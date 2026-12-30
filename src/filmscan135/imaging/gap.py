@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 
-from ..core.models import EdgeCurve, EdgeSource
+from ..core.models import EdgeCurve, EdgeSource, FrameFormat
 from . import constants as C
 from .frame_finder import _S, _grid, _refine, _rows, _step
 
@@ -27,14 +27,14 @@ def _lr_steps(strip: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def gap_widths(strip: np.ndarray, u0: float, seen: tuple[float, float], left: EdgeCurve, right: EdgeCurve,
-               ) -> tuple[float, ...]:
+               fmt: FrameFormat = C.FULL) -> tuple[float, ...]:
     """このコマの縁と、隣のコマの縁の間隔 [mm]。両方ともはっきり測れた側だけ。seen はフィルムの写っている範囲"""
     step, t = _lr_steps(strip)
     out = []
     for e, sign in ((left, -1), (right, 1)):
         if e.score < C.STRONG:
             continue
-        n = _refine(-sign * step, e.mid + sign * C.GAP_START, u0, t, C.GAP_RANGE, C.LR_TILT, C.LR_BOW)
+        n = _refine(-sign * step, e.mid + sign * fmt.gap_start, u0, t, C.GAP_RANGE, C.LR_TILT, C.LR_BOW)
         if n.score >= C.STRONG and seen[0] + C.GAP_ROOM < n.mid < seen[1] - C.GAP_ROOM:
             out.append(sign * (n.mid - e.mid))
     return tuple(out)
@@ -82,7 +82,7 @@ def is_disputed(strip: np.ndarray, u0: float, at: float, sign: int, e: EdgeCurve
 
 
 def darkness(strip: np.ndarray, u0: float, u1: float, seen: tuple[float, float], width: float,
-             ) -> tuple[np.ndarray, np.ndarray]:
+             fmt: FrameFormat = C.FULL, around: float | None = None) -> tuple[np.ndarray, np.ndarray]:
     """コマの中心を少しずつ動かし、左右の縁のすぐ外が、付近の最も明るい所よりどれだけ暗いかを調べる。(中心, 暗さ)
 
     暗さは自然対数で、0 なら素抜け。左右のうち暗い方。どちらの側も写っていなければ nan。
@@ -105,7 +105,8 @@ def darkness(strip: np.ndarray, u0: float, u1: float, seen: tuple[float, float],
     t, row = np.linspace(-1, 1, len(x)), np.arange(len(x))[:, None]
     bends = np.round(_grid(C.CLEAR_BOW, C.CLEAR_BOW_STEP)[:, None] * (1 - t**2) * _S).astype(int)
 
-    centers = np.arange((u0 + u1 - C.FRAME_PITCH) / 2, (u0 + u1 + C.FRAME_PITCH) / 2 - C.CLEAR_STEP / 2, C.CLEAR_STEP)
+    both = u0 + u1 if around is None else 2 * around
+    centers = np.arange((both - fmt.pitch) / 2, (both + fmt.pitch) / 2 - C.CLEAR_STEP / 2, C.CLEAR_STEP)
     dark = np.full((2, len(centers)), np.nan)
     space, room = (round(w * _S) for w in (C.CLEAR_SPACE, C.CLEAR_ROOM))
     span = round((C.CLEAR_NEAR + C.CLEAR_FAR) * _S)  # 間とみなす幅。測る所の両側に、同じだけ余白を置く

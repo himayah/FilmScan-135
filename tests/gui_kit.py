@@ -21,6 +21,7 @@ from filmscan135.app import batch
 from filmscan135.gui import theme
 from filmscan135.gui.controller import Controller
 from filmscan135.gui.main_window import MainWindow
+from filmscan135.imaging import constants as C
 from filmscan135.imaging.pipeline import analyze
 
 LEFT = Qt.MouseButton.LeftButton
@@ -87,12 +88,14 @@ class FakeWorkers:
     def __exit__(self, *_) -> None:
         pass
 
-    def analyze(self, paths, cancel):
+    def analyze(self, paths, cancel, fmt=C.FULL):
         for p in paths:
             self.before_analysis(p.name)
             if cancel.is_set():
                 return
-            yield replace(self.analyses[p.name], path=p)
+            found = self.analyses[p.name]
+            for a in found if isinstance(found, list) else [found]:  # ハーフ判では、1枚に何コマもある
+                yield replace(a, path=p)
 
     def export(self, jobs, settings, cancel):
         batch._stop = cancel

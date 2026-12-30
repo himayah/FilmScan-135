@@ -118,6 +118,18 @@ def test_light_must_be_brighter_than_the_base():
     assert cover_film_ends(s, f.u[0], f.u)[0] is s
 
 
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("end", [8.0, 14.0])
+def test_most_of_the_photo_is_beyond_the_end(reference, side, end):
+    """フィルムの末尾を写した写真。半分より広くフィルムの外が写っていても、そちらをフィルムとみなさない"""
+    f = replace(Film(light=LIGHT, neighbors=False), ends=(end, np.inf) if side < 0 else (-np.inf, -end))
+    x = ln_strip(f)
+    _, film, _ = cover_film_ends(x.copy(), f.u[0], f.u)
+    near, far = film if side < 0 else film[::-1]
+    assert near == pytest.approx(-end * side, abs=0.05) and np.isinf(far)
+    np.testing.assert_allclose(reference.film_ends(x.copy(), f.u[0], f.u)[1], film, atol=1e-6)
+
+
 def test_dark_area_beyond_the_light_box():
     """切り口の外で、ライトボックスも途切れている。その先も含めて塗りつぶす"""
     f = cut_film(1, 0.8, lit=2.0)

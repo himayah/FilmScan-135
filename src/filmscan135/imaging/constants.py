@@ -3,6 +3,8 @@
 設計書か参照実装にない値を、ここで新しく作らないこと。
 """
 
+from ..core.models import FrameFormat
+
 # ---- 規格(5.1)
 PITCH = 4.75  # 送り穴の間隔(長手方向)
 ROW_GAP = 28.17  # 左右の孔の列の中心間隔
@@ -163,6 +165,27 @@ DARK_MIN = 0.004  # 暗さがこれ以上なら、そこは間ではない
 # ---- 手動で動かすときの候補(4.7)
 CANDIDATE_RANGE = 17.0  # 写真の中央から
 
+# ---- 判型(5.7)。上の値は通常サイズのもの。判型で変わるものは、この組から読む
+FULL = FrameFormat("full", FRAME_PITCH, COARSE_WIDTHS, FRAME_WIDTH, (FRAME_TOP, FRAME_BOTTOM), (TB_RANGE_SOLO, TB_RANGE), TB_SD,
+                   GAP_START, CANDIDATE_RANGE, quad_aspect=2 / 3)
+HALF = FrameFormat("half", 4 * PITCH, (16.7, 18.3), 17.4, (2.10, 26.30), (0.60, 0.45), 0.20, 1.6, 9.0, quad_aspect=4 / 3)
+FORMATS = {f.name: f for f in (FULL, HALF)}
+
+# ---- ハーフ判: 1枚の写真に写っているコマの並びと、フィルムの反り(4.11)
+ROW_CURL, ROW_CURL_SD = 0.035, 0.030  # 反りの目安と、その幅。中央が浮いて大きく写る割合
+ROW_ZERO_SD = 8.0  # 反りで動かない位置の、写真の中央からのずれの幅
+ROW_PRIOR = 0.3  # 目安から離れた反りの減点
+ROW_CURLS, ROW_ZERO = (0.0, 0.07), 12.0  # 反りと、動かない位置を探す範囲
+ROW_GRID, ROW_FINE = (0.010, 4.0), (0.004, 1.5)  # 粗い刻みと細かい刻み (反り, 動かない位置)
+ROW_WIDTH_STEP = 0.1
+ROW_SLACK = 0.10  # コマ送りのむらとして許す、前後の幅
+ROW_BORDER = 0.4  # 写っている範囲の端から、縁とみなさない幅
+ROW_MISSING = 1.5  # コマの端がこれより多く写っていなければ、コマとして挙げない
+ROW_STRIP = 22  # コマごとの帯の、中心から前後の長さ
+END_REBATE = (1.8, 3.0)  # 送り穴の外側の余白。孔の中心からの距離。フィルムの外なら、ここにも透過光が来る
+END_REACH = 3.0  # 切り口を測り始める、外側とみなした列からの距離。傾きと反りの分
+END_REBATE_LIT = 0.5  # 余白のうち、透過光がこの割合以上ならフィルムの外
+
 # ---- 階調(4.9、5.4)。明るさは自然対数、濃度は常用対数
 LUM_MIN = 1e-4  # 線形輝度の下限
 OUTSIDE = -20.0  # DisplayStrip で写真の外を表す値。実際の明るさは ln(LUM_MIN)=-9.2 以上
@@ -194,4 +217,3 @@ PERF_BLACK, PERF_DENSITY = 0.10, 0.15  # パーフォレーションまで含め
 # ---- 描画(4.8)
 GRID_STEP = 8  # 写像を計算する間隔 [px]。間は線形補間
 THUMB_SHRINK = 2  # サムネイル用に残す帯の縮小率。4 にすると、粒子の平均のしかたの違いで差が約1.7倍になる
-QUAD_ASPECT = 2 / 3  # 四隅の指定で切り出すときの、高さ/幅

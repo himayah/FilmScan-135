@@ -3,6 +3,7 @@
     python tools/overlay.py 写真のフォルダ ... [--truth 正解.json | --no-truth] [--out 出力先]
 
 1つのフォルダを1本のロールとして、自動の判定だけを行う(手動の指定は使わない)。
+ハーフ判のフォルダには --half を付ける。
 正解の記録がなければ、処理を始めずに止まる。正解と比べずに描くだけなら --no-truth を付ける。
 結果は、それぞれのフォルダの「検出結果」に置く。元の写真は変えない。
   画像: 赤=測定した辺、黄=推定した辺・ロール値、水色の十字=正解、緑の丸=送り穴の位置
@@ -17,6 +18,7 @@ import os
 import sys
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 from pathlib import Path
 
 import cv2
@@ -24,11 +26,11 @@ import numpy as np
 from common import EDGES, TRUTH_NAME, TruthError, draw_text, load_truth
 from PIL import Image
 
-from filmscan135.core.models import Confidence, EdgeSource, FrameAnalysis, FrameBox, FrameSettings, RollValues
+from filmscan135.core.models import Confidence, EdgeSource, FrameAnalysis, FrameBox, FrameFormat, FrameSettings, RollValues
 from filmscan135.imaging import constants as C
 from filmscan135.imaging.lattice import film_to_px, px_to_film
 from filmscan135.imaging.loader import list_images, load_rgb
-from filmscan135.imaging.pipeline import analyze, decide
+from filmscan135.imaging.pipeline import analyze_photo, decide
 from filmscan135.imaging.roll import compute_roll, mixed_film
 
 LONG_SIDE = 1600
@@ -100,12 +102,13 @@ def _finish(job) -> tuple[dict, dict[str, float], Confidence]:
     if err:
         lines.append("正解との差 " + "  ".join(f"{k}{x:+.2f}" for k, x in err.items()) + " mm")
     img = draw(load_rgb(a.path), a, d.box, truth, "\n".join(x for x in lines if x))
-    Image.fromarray(img[..., ::-1]).save(out / f"{a.frame_id}.jpg", quality=88)
+    Image.fromarray(img[..., ::-1]).save(out / f"{a.frame_id.replace('|', '_')}.jpg", quality=88)
     return row, err, d.confidence
 
 
-def process(folder: Path, truth: dict[str, dict] | None, out: Path, ex) -> list[tuple[dict, dict[str, float], Confidence]]:
-    items = list(ex.map(analyze, list_images(folder)))
+def process(folder: Path, truth: dict[str, dict] | None, out: Path, ex,
+            fmt: FrameFormat = C.FULL) -> list[tuple[dict, dict[str, float], Confidence]]:
+    items = [a for found in ex.map(partial(analyze_photo, fmt=fmt), list_images(folder)) for a in found]
     roll: RollValues = compute_roll(items)
     out.mkdir(parents=True, exist_ok=True)
     done = list(ex.map(_finish, [(a, roll, (truth or {}).get(a.frame_id, {}), out) for a in items]))
@@ -155,6 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     which.add_argument("--no-truth", action="store_true", help="正解と比べず、検出した枠を描くだけにする")
     which.add_argument("--truth", type=Path, help=f"annotate.py の記録(既定は、各フォルダの {TRUTH_NAME})")
     ap.add_argument("--out", type=Path, help="出力先(既定は、各フォルダの「検出結果」)。中にフォルダの名前で分けて置く")
+    ap.add_argument("--half", action="store_true", help="ハーフ判のフォルダ")
     a = ap.parse_args(argv)
     for f in a.folders:
         if not f.is_dir():
@@ -172,7 +176,7 @@ def main(argv: list[str] | None = None) -> int:
             for f in a.folders:
                 truth = None if a.no_truth else load_truth(a.truth or f / TRUTH_NAME)
                 out = a.out / f.resolve().name if a.out else f / "検出結果"
-                done += process(f, truth, out, ex)
+                done += process(f, truth, out, ex, C.HALF if a.half else C.FULL)
                 print("出力先:", out)
         if len(a.folders) > 1:
             print(f"\n■ 合計  {len(done)}コマ")

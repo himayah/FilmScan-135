@@ -150,7 +150,9 @@ class FramePage(QSplitter):
         width, height = cut_size(v.box, v.perforation)
         area = self.result.area
         w, h = (area.height(), area.width()) if self._controller.session.turns(v.name) % 2 else (area.width(), area.height())
-        self._controller.pictures.set_size(min(w, h * width / height) * self.devicePixelRatioF())
+        inner, tall = cut_size(v.box, False)
+        longer = max(1.0, tall / inner)  # ハーフ判では、幅方向の方が長い
+        self._controller.pictures.set_size(min(w, h * width / height) * longer * self.devicePixelRatioF())
 
     def _arrange(self) -> None:
         w, h = self.images.width(), self.images.height()

@@ -289,9 +289,9 @@ def test_cli(roll_folder, tmp_path, capsys):
     text = capsys.readouterr().out
     assert sorted(p.name for p in out.iterdir()) == [f"IMG_{i}_positive.jpg" for i in (1, 2, 3)]
     assert "要確認のコマは除きました" in text and "IMG_10.png" in text
-    assert "枠を決められず、書き出せなかった写真 1枚  IMG_11.png" in text
+    assert "枠を決められず、書き出せなかったコマ 1コマ  IMG_11.png" in text
     assert cli.main([*args, "--include-unreviewed", "--format", "tiff", "--perforation", "--mirror"]) == 1
-    assert "確かめていない要確認のコマを含みます: 1枚" in capsys.readouterr().out
+    assert "確かめていない要確認のコマを含みます: 1コマ" in capsys.readouterr().out
     assert sorted(p.name for p in out.glob("*.tif")) == [f"IMG_{i}_positive.tif" for i in (10, 1, 2, 3)]
     with Image.open(out / "IMG_1_positive.tif") as wide, Image.open(out / "IMG_1_positive.jpg") as plain:
         assert wide.height == pytest.approx(34.47 * 40, abs=6) and wide.width == plain.width
@@ -312,7 +312,7 @@ def test_cli_exit_code(roll_folder, tmp_path, capsys):
     (out / "IMG_2_positive.jpg").mkdir(parents=True)  # 同じ名前のフォルダがあり、書けない
     assert cli.main(args) == 1
     text = capsys.readouterr().out
-    assert "書き出し 2枚" in text and "失敗 IMG_2.png: 書き出し先に保存できませんでした" in text
+    assert "書き出し 2コマ" in text and "失敗 IMG_2.png: 書き出し先に保存できませんでした" in text
     assert "画面で決めた設定" not in text
     (out / "IMG_2_positive.jpg").rmdir()
     (folder / "filmscan135.json").write_text("{", "utf8")  # 画面で決めた設定は使わない。黙って無視もしない
@@ -343,8 +343,8 @@ def test_cli_continues_after_a_failed_decision(roll_folder, tmp_path, capsys, mo
     monkeypatch.setattr(roll_session, "decide", decide)
     assert cli.main([str(roll_folder), "--out", str(tmp_path / "out"), "--jobs", "2"]) == 1
     text = capsys.readouterr().out
-    assert "IMG_2.png  失敗  処理できませんでした" in text and "書き出し 2枚" in text
-    assert "枠を決められず、書き出せなかった写真 2枚  IMG_2.png, IMG_11.png" in text
+    assert "IMG_2.png  失敗  処理できませんでした" in text and "書き出し 2コマ" in text
+    assert "枠を決められず、書き出せなかったコマ 2コマ  IMG_2.png, IMG_11.png" in text
 
 
 def test_cli_contact_sheet(roll_folder, tmp_path, capsys):
@@ -390,7 +390,7 @@ def test_ctrl_c(roll_folder, tmp_path, capsys, monkeypatch):
     before = signal.getsignal(signal.SIGINT)
     monkeypatch.setattr(cli, "_report", lambda *_: signal.raise_signal(signal.SIGINT))  # 判定の直後に押された
     assert cli.main([str(roll_folder), "--out", str(tmp_path / "out"), "--jobs", "2"]) == 1
-    assert "中止しました。残り 3枚は書き出していません" in capsys.readouterr().out
+    assert "中止しました。残り 3コマは書き出していません" in capsys.readouterr().out
     assert not list(tmp_path.rglob("*.jpg")) + list(tmp_path.rglob("*.part"))
     assert signal.getsignal(signal.SIGINT) is before
 

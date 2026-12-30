@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from ..core.models import EdgeCurve, EdgeSource
+from ..core.models import EdgeCurve, EdgeSource, FrameFormat
 from . import constants as C
 from .lattice import wrap
 from .strip import V0
@@ -80,11 +80,13 @@ def _along_bow(votes: np.ndarray, shifts: np.ndarray) -> np.ndarray:
 
 
 def coarse(strip: np.ndarray, u0: float, u1: float, phis: list[float] | None = None,
-           near: float | None = None, widths: tuple[float, float] = C.COARSE_WIDTHS,
-           allowed: Callable[[np.ndarray], np.ndarray] | None = None) -> Coarse:
-    """36mm枠の左右の縁と、38mm離れた隣のコマの縁を同時に照合する。
+           near: float | None = None, widths: tuple[float, float] | None = None,
+           allowed: Callable[[np.ndarray], np.ndarray] | None = None, fmt: FrameFormat = C.FULL,
+           around: float | None = None) -> Coarse:
+    """コマの左右の縁と、コマ送りだけ離れた隣のコマの縁を同時に照合する。
 
     phis: 許す位相の一覧(空なら制限しない)。near: 手動の中心。あれば位相は見ない。widths: コマ長の範囲。
+    around: 探す範囲の中央。なければ帯の中央。
     allowed: 中心の一覧から、許すものを選ぶ関数。1つも許されなければ、margin は -inf
     """
     s = C.COARSE_PPM
@@ -97,7 +99,8 @@ def coarse(strip: np.ndarray, u0: float, u1: float, phis: list[float] | None = N
     left = _along_bow(_vote(-step), shifts)
     right = _along_bow(_vote(step), shifts)[::-1]  # 反ったフィルムでは、左右の弓が逆向きになる
 
-    mid, reach = (u0 + u1) / 2, C.FRAME_PITCH / 2
+    widths = widths or fmt.widths
+    mid, reach = (u0 + u1) / 2 if around is None else around, fmt.pitch / 2
     centers = np.arange(mid - reach, mid + reach, C.COARSE_STEP)
 
     def at(score, u):  # 帯の外は、端の列(0にしてある)を読む
@@ -108,7 +111,7 @@ def coarse(strip: np.ndarray, u0: float, u1: float, phis: list[float] | None = N
     lo, hi = widths
     for w in np.arange(lo, hi + C.COARSE_WIDTH_STEP / 2, C.COARSE_WIDTH_STEP):
         a, b = centers - w / 2, centers + w / 2
-        score = (at(left, a) + at(right, b) + at(left, a + C.FRAME_PITCH) + at(right, b - C.FRAME_PITCH)).max(0)
+        score = (at(left, a) + at(right, b) + at(left, a + fmt.pitch) + at(right, b - fmt.pitch)).max(0)
         up = score > best
         best[up], width[up] = score[up], w
 

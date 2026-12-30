@@ -24,9 +24,20 @@ import cv2
 import numpy as np
 
 from ..core.exceptions import FilmScanError, WorkerError
-from ..core.models import Confidence, FrameAnalysis, FrameBox, FrameDecision, FrameSettings, RollSettings, ToneSettings
+from ..core.models import (
+    Confidence,
+    FrameAnalysis,
+    FrameBox,
+    FrameDecision,
+    FrameFormat,
+    FrameSettings,
+    RollSettings,
+    ToneSettings,
+)
 from ..imaging import pipeline
+from ..imaging.constants import FULL
 from ..imaging.contact_sheet import draw, thumbnail
+from ..imaging.names import split_name
 from ..imaging.render import auto_turns, finish, render_export, render_quad
 from ..imaging.saver import EXTENSIONS, destination, save, save_sheet
 
@@ -87,8 +98,8 @@ def _with_records(func: Callable, job: object) -> tuple[object, list[logging.Log
     return result, [_records.get() for _ in range(_records.qsize())]
 
 
-def _analyze(path: Path) -> FrameAnalysis | None:
-    return None if _stop.is_set() else pipeline.analyze(path)
+def _analyze(task: tuple[Path, FrameFormat]) -> list[FrameAnalysis] | None:
+    return None if _stop.is_set() else pipeline.analyze_photo(*task)
 
 
 def _export(task: tuple[ExportJob, RollSettings]) -> ExportResult | None:
@@ -103,7 +114,7 @@ def _export(task: tuple[ExportJob, RollSettings]) -> ExportResult | None:
         if job.box is not None:
             img = render_export(a.path, a, job.box, job.tone, r.include_perforation)
         else:
-            img = render_quad(a.path, job.quad_px, job.tone)
+            img = render_quad(a.path, job.quad_px, job.tone, aspect=(a.format or FULL).quad_aspect)
         img = finish(img, r.mirror, job.turns)
         path = None if skip else save(img, a.path, job.dst, r, _stop.is_set)
         if path is None and _stop.is_set():
@@ -198,6 +209,18 @@ def export_names(photos: Sequence[Path], output_format: str) -> dict[str, str]:
             stems[p.name] = f"{p.stem}_{p.suffix[1:]}"
 
 
+def _export_name(name: str, names: dict[str, str]) -> str:
+    """コマの書き出すファイル名。names は export_names の結果。ハーフ判では、写真の名前に番号を足す(IMG_1_2_positive.jpg)。
+
+    番号はいつも付くので、ほかの写真の名前(IMG_1_2.HEIC など)とは重ならない
+    """
+    photo, number = split_name(name)
+    if number is None:
+        return names[photo]
+    stem, _, extension = names[photo].rpartition("_positive.")
+    return f"{stem}_{number}_positive.{extension}"
+
+
 def output_folder(folder: Path, r: RollSettings) -> Path:
     """書き出し先。写真のフォルダそのものは選べない(次に開いたとき、書き出した画像がコマとして読まれるため)"""
     out = Path(r.output_dir) if r.output_dir else Path(folder) / "positive"
@@ -224,7 +247,7 @@ def plan_export(folder: Path, photos: Sequence[Path], frames: Sequence[Frame], r
             if not include_unreviewed:
                 continue
         plan.jobs.append(ExportJob(replace(f.analysis, strip=None), f.decision.box, s.quad_px, s.tone, f.turns,
-                                   out / names[name]))
+                                   out / _export_name(name, names)))
     return plan
 
 
@@ -295,12 +318,11 @@ class Workers:
     def __exit__(self, *_) -> None:
         self._pool.shutdown(cancel_futures=True)
 
-    def analyze(self, paths: Sequence[Path], cancel: Event | None = None) -> Iterator[FrameAnalysis]:
-        """第1パス。順番は終わった順。中止したら、残りは返さない"""
+    def analyze(self, paths: Sequence[Path], cancel: Event | None = None, fmt: FrameFormat = FULL) -> Iterator[FrameAnalysis]:
+        """第1パス。順番は終わった順で、同じ写真のコマは続けて返す。中止したら、残りは返さない"""
         log.info("解析を始める %d枚 %s", len(paths), paths[0].parent if paths else "")
-        for _, a in self._run(_analyze, paths, cancel):
-            if a is not None:
-                yield a
+        for _, found in self._run(_analyze, [(p, fmt) for p in paths], cancel):
+            yield from found or ()
 
     def export(self, jobs: Sequence[ExportJob], r: RollSettings, cancel: Event | None = None) -> Iterator[ExportResult]:
         """書き出し。中止したら、残りは CANCELLED で返す。処理中だったファイルは残さない"""

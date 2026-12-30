@@ -124,7 +124,7 @@ class Pictures(QObject):
         self.refresh()
 
     def set_size(self, long_side: float) -> None:
-        """仕上がりを表示する大きさ(枠の長手方向の画素数)"""
+        """仕上がりを表示する大きさ(画像の部分の、長辺の画素数)"""
         size = int(np.clip(np.ceil(long_side / STEP) * STEP, *PREVIEW))
         if size != self._size:
             self._size = size
@@ -250,7 +250,7 @@ class Pictures(QObject):
         def work() -> np.ndarray:
             if quad is not None and valid_quad(quad):
                 scale = THUMB / max(np.ptp(np.array(quad), 0))
-                return _to_8bit(render_quad(a.path, quad, tone, scale))
+                return _to_8bit(render_quad(a.path, quad, tone, scale, (a.format or C.FULL).quad_aspect))
             return _shrink(load_rgb(a.path), THUMB)
 
         return name, work, lambda x: self._keep_thumb(name, _Picture(stamp, x)), lambda: self._keep_thumb(name, _Picture(stamp, None))

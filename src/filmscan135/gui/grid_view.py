@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QObject, Qt, Signal
-from PySide6.QtWidgets import QAbstractItemView, QCheckBox, QListView, QListWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QCheckBox, QComboBox, QListView, QListWidget, QVBoxLayout, QWidget
 
 from . import strings
 from .controller import Controller
@@ -48,6 +48,13 @@ class GridView(QWidget):
                      button("↻ 右へ90°", lambda: self.rotate(3), tip="R"), button("180°", lambda: self.rotate(2), tip="F")]
         self._selected = label("", "sub")
         self.perforation, self.mirror = roll_switches(controller)
+        self.film = QComboBox()
+        for key, text in strings.FILM.items():
+            self.film.addItem(text, key)
+        self.film.setToolTip(strings.FILM_TIP)
+        self.film.setAccessibleName("フィルムの種類")
+        self.film.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.film.activated.connect(lambda _: controller.set_format(self.film.currentData()))
         self.size_slider = Slider(*CELL)
         self.size_slider.setValue(self._delegate.cell)
         self.size_slider.setFixedWidth(130)
@@ -55,8 +62,8 @@ class GridView(QWidget):
         self.size_slider.valueChanged.connect(self._resize_cells)
         v = QVBoxLayout(self)
         v.setContentsMargins(12, 10, 12, 0)
-        v.addLayout(row(*self.turn, label(" "), self._selected, None, self.perforation, label("  "), self.mirror,
-                        label("   大きさ", "sub"), self.size_slider))
+        v.addLayout(row(*self.turn, label(" "), self._selected, None, label("フィルム", "sub"), self.film, self.perforation,
+                        self.mirror, label("大きさ", "sub"), self.size_slider))
         v.addWidget(self.grid, 1)
 
         controller.session_changed.connect(self._fill)
@@ -64,14 +71,25 @@ class GridView(QWidget):
         controller.pictures.thumb_changed.connect(lambda _: self.grid.viewport().update())
 
     def _fill(self) -> None:
-        names = self._controller.session.names
-        if names != names_in(self.grid):
-            fill(self.grid, names)
         self._refresh()
         self._show_selection()
 
+    def _take_names(self, names: list[str]) -> None:
+        """並べ直す。ハーフ判では、解析が進むとコマが増えるので、選んでいるコマと見ている所を残す"""
+        chosen, at = set(self.selected()), self.grid.verticalScrollBar().value()
+        fill(self.grid, names)
+        self.grid.blockSignals(True)
+        for i, name in enumerate(names):
+            if name in chosen:
+                self.grid.item(i).setSelected(True)
+        self.grid.blockSignals(False)
+        self.grid.verticalScrollBar().setValue(at)
+
     def _refresh(self) -> None:
         s = self._controller.session
+        if (names := s.names) != names_in(self.grid):
+            self._take_names(names)
+        self.film.setCurrentIndex(self.film.findData(s.roll_settings.film_format))
         for b in self.turn:
             b.setEnabled(s.ready)
         self.perforation.setChecked(s.roll_settings.include_perforation)
@@ -84,8 +102,8 @@ class GridView(QWidget):
 
     def _show_selection(self) -> None:
         n = len(self.selected())
-        self._selected.setText(f"{n}コマを選択中" if n else "コマを選んで向きをそろえます(Shift・Ctrlで複数選択、Ctrl+Aで全部)")
-        self._selected.setToolTip("ダブルクリックか Enter で、1コマずつの画面に移ります")
+        self._selected.setText(f"{n}コマを選択中" if n else "コマを選んで向きをそろえます(Ctrl+Aで全部)")
+        self._selected.setToolTip("Shift か Ctrl を押しながらクリックすると、続けて選べます。\nダブルクリックか Enter で、1コマずつの画面に移ります")
 
     def selected(self) -> list[str]:
         """並んでいる順"""

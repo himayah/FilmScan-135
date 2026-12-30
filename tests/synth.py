@@ -35,6 +35,10 @@ class Scene:
     pinch_mm: float = 0.0  # 左右の辺の弓なり。辺の中央が内側へ入る量
     clear_bands: tuple[tuple[float, float], ...] = ()  # 像の中の、未露光と同じ明るさの帯(コマの中心からの u)
     ends: tuple[float, float] = (-np.inf, np.inf)  # フィルムの切り口の u。外はライトボックスだけ
+    frame_w: float = FRAME_W
+    frame_pitch: float = 38.0
+    base: float = BASE  # 未露光部の明るさ
+    lift: float = 0.0  # 反り。写真の中央から遠いほど、中央の列が長手方向に大きく写る割合
     truth: "Truth" = field(init=False)
 
     def __post_init__(self):
@@ -54,10 +58,12 @@ class Truth:
         self.H = place @ persp @ R @ np.diag([s.ppm, s.ppm, 1]) @ center
         self.Hi = np.linalg.inv(self.H)
         self.curl, self.bow = s.curl_mm, s.bow_mm
+        self.lift, self.middle = s.lift, s.offset_mm[0]
 
     def _warp(self, uv):
         u, t = uv[:, 0] / 25, (uv[:, 1] - ROW_GAP / 2) / (ROW_GAP / 2)
-        return np.stack([uv[:, 0] + self.curl * u**3 * t, uv[:, 1] + self.bow * u * u], 1)
+        lifted = self.lift * (1 - t * t) * (uv[:, 0] - self.middle)
+        return np.stack([uv[:, 0] + self.curl * u**3 * t + lifted, uv[:, 1] + self.bow * u * u], 1)
 
     def to_px(self, uv):
         uv = np.asarray(uv, float).reshape(-1, 2)
@@ -89,16 +95,16 @@ def render(s: Scene) -> np.ndarray:
     def cover(d):  # 距離 → 内側1、外側0。境目は約1.5pxでぼかす
         return np.clip(0.5 - d * s.ppm / 1.5, 0, 1)
 
-    img = np.full((h, w), BASE, np.float32)
+    img = np.full((h, w), s.base, np.float32)
     # 像: 未露光部より暗い、ゆるやかな模様
-    c = (u - s.frame_center + 19) % 38 - 19
+    c = (u - s.frame_center + s.frame_pitch / 2) % s.frame_pitch - s.frame_pitch / 2
     picture = s.picture[0] + s.picture[1] * np.sin(u * 0.9) * np.cos(v * 0.7)
     for a, b in s.clear_bands:
-        picture[(c > a) & (c < b)] = BASE
+        picture[(c > a) & (c < b)] = s.base
     top, bottom = s.frame_v
     t = np.clip((2 * v - top - bottom) / (bottom - top), -1, 1)
-    width = FRAME_W - 2 * s.pinch_mm * (1 - t * t)
-    img += cover(_box(c, v - (top + bottom) / 2, width, bottom - top, 0.2)) * (picture - BASE)
+    width = s.frame_w - 2 * s.pinch_mm * (1 - t * t)
+    img += cover(_box(c, v - (top + bottom) / 2, width, bottom - top, 0.2)) * (picture - s.base)
     # 孔とフィルムの外は、ライトボックスがそのまま見える
     i = np.round(u / PITCH)
     row = (v > ROW_GAP / 2).astype(np.float32)
@@ -112,12 +118,18 @@ def render(s: Scene) -> np.ndarray:
     return np.clip(img + 0.5, 0, 255).astype(np.uint8)
 
 
+def half_scene(**changes) -> Scene:
+    """ハーフ判。写真の中央の左右に1コマずつ全体が写り、その外のコマは途中で切れる"""
+    return Scene(**dict(dict(size=(1920, 1300), ppm=32.0, frame_center=9.5, frame_w=17.4, frame_pitch=19.0,
+                             frame_v=(2.1, 26.3), lift=0.035), **changes))
+
+
 def true_edges(s: Scene, to_film) -> dict[str, float]:
     """四辺の中央の正しい位置を、検出した座標系で返す。to_film は 写真の画素 → 検出した (u, v)。
 
     180度回した写真では u と v の向きが逆になるので、小さい方を左・上とする
     """
-    c, (top, bottom), half = s.frame_center, s.frame_v, FRAME_W / 2 - s.pinch_mm
+    c, (top, bottom), half = s.frame_center, s.frame_v, s.frame_w / 2 - s.pinch_mm
     mid = (top + bottom) / 2
     q = to_film(s.truth.to_px([(c - half, mid), (c + half, mid), (c, top), (c, bottom)]))
     (left, right), (top, bottom) = sorted(q[:2, 0]), sorted(q[2:, 1])

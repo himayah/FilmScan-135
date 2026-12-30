@@ -87,10 +87,10 @@ def render_full(lin: np.ndarray, a: FrameAnalysis, box: FrameBox, p: ToneParams,
 
 def render_preview(d: DisplayStrip, box: FrameBox, p: ToneParams, t: ToneSettings, perforation: bool,
                    long_side: int) -> np.ndarray:
-    """画面用のポジ。元画像を読まない。粒子が荒れて見えないよう、整数倍で作ってから平均して縮める"""
-    width = box.right.pos - box.left.pos
-    k = max(1, int(np.ceil(width * d.ppm / long_side)))
-    nx, ny, u, v = _output(box, long_side * k / width, perforation)
+    """画面用のポジ。long_side は、画像の部分の長辺。元画像を読まない。粒子が荒れて見えないよう、整数倍で作ってから平均して縮める"""
+    longer = max(box.right.pos - box.left.pos, box.bottom.pos - box.top.pos)  # ハーフ判では、幅方向の方が長い
+    k = max(1, int(np.ceil(longer * d.ppm / long_side)))
+    nx, ny, u, v = _output(box, long_side * k / longer, perforation)
     at = spread(u, nx, ny), spread(v, nx, ny)
     out = apply_tone((spread(base_level(p, u, v), nx, ny) - read_strip(d, *at)) / LN10, p, t, perforation)
     out[off_photo(d, *at)] = 0
@@ -107,8 +107,8 @@ def rough_positive(a: FrameAnalysis, long_side: int) -> np.ndarray | None:
     x = a.strip[max(y0, 0):y1, max(x0, 0):x1].astype(np.float32)
     if not x.size:
         return None
-    k = long_side / x.shape[1]
-    x = cv2.resize(x, (long_side, max(1, round(x.shape[0] * k))), interpolation=cv2.INTER_AREA)
+    k = long_side / max(x.shape)
+    x = cv2.resize(x, (max(1, round(x.shape[1] * k)), max(1, round(x.shape[0] * k))), interpolation=cv2.INTER_AREA)
     dark, light = np.percentile(x, (1, 99))
     return np.clip((light - x) / max(light - dark, 0.1), 0, 1)
 
@@ -133,19 +133,20 @@ def valid_quad(quad_px: Sequence[tuple[float, float]]) -> bool:
     return bool((e[:, 0] * n[:, 1] - e[:, 1] * n[:, 0] > 0).all())
 
 
-def render_quad(path: Path, quad_px: Sequence[tuple[float, float]], t: ToneSettings, scale: float = 1.0) -> np.ndarray:
+def render_quad(path: Path, quad_px: Sequence[tuple[float, float]], t: ToneSettings, scale: float = 1.0,
+                aspect: float = C.FULL.quad_aspect) -> np.ndarray:
     """送り穴が見つからないコマ。元画像の座標の四隅(見た目の左上から時計回り)で切り出す。
 
-    反りと照明の補正はない。scale<1 は画面用。階調を変えないため、元の解像度で作ってから縮める
+    反りと照明の補正はない。aspect は高さ/幅で、1より小さければ横長、大きければ縦長に切り出す。scale<1 は画面用。階調を変えないため、元の解像度で作ってから縮める
     """
     if not valid_quad(quad_px):
         raise RenderError(f"四隅がねじれている: {quad_px}")
     q = np.array(quad_px, np.float32)
     side = np.hypot(*(np.roll(q, -1, 0) - q).T)  # 上、右、下、左
-    if side[1] + side[3] > side[0] + side[2]:  # 縦長なら、始点を1つずらして横長にする
+    if (side[1] + side[3] > side[0] + side[2]) != (aspect > 1):  # 縦横が逆なら、始点を1つずらしてそろえる
         q, side = np.roll(q, 1, 0), np.roll(side, 1)
     w = max(2, int(round((side[0] + side[2]) / 2)))
-    h = max(2, int(round(w * C.QUAD_ASPECT)))
+    h = max(2, int(round(w * aspect)))
     corners = np.array([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]], np.float32)
     f = cv2.warpPerspective(load_linear(path)[1], cv2.getPerspectiveTransform(q, corners), (w, h),
                             flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)

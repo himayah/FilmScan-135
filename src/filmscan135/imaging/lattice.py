@@ -39,9 +39,17 @@ def _correction(m: FilmMap, uv: np.ndarray) -> np.ndarray:
     return _basis(w, len(m.coef) == 8) @ m.coef
 
 
+def _lift(m: FilmMap, v: np.ndarray) -> np.ndarray:
+    """反りで大きく写る割合。送り穴の列で 0、フィルムの中央で最大"""
+    t = (v - C.ROW_GAP / 2) / (C.ROW_GAP / 2)
+    return m.curl[0] * (1 - t * t)
+
+
 def film_to_px(m: FilmMap, uv) -> np.ndarray:
     """フィルム座標 (N, 2) [mm] → 元画像の座標 (N, 2) [px]"""
     uv = np.asarray(uv, float).reshape(-1, 2)
+    if m.curl[0]:
+        uv = np.stack([uv[:, 0] + _lift(m, uv[:, 1]) * (uv[:, 0] - m.curl[1]), uv[:, 1]], 1)
     return cv2.perspectiveTransform(uv[None], m.H)[0] + _correction(m, uv)
 
 
@@ -52,6 +60,9 @@ def px_to_film(m: FilmMap, xy) -> np.ndarray:
     uv = cv2.perspectiveTransform(xy[None], back)[0]
     for _ in range(10):  # 補正は数px以内でなだらかなので、数回で収束する
         uv = cv2.perspectiveTransform((xy - _correction(m, uv))[None], back)[0]
+    if m.curl[0]:
+        k = _lift(m, uv[:, 1])
+        uv[:, 0] = (uv[:, 0] + k * m.curl[1]) / (1 + k)
     return uv
 
 

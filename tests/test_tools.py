@@ -12,7 +12,7 @@ import overlay
 import pytest
 import synth
 from PIL import Image
-from synth import Scene
+from synth import Scene, half_scene, render
 
 from filmscan135.imaging.lattice import film_to_px, fit_lattice, px_to_film
 
@@ -464,3 +464,30 @@ def test_review_main_loop(photos, press, capsys):
     press(13)
     assert annotate.main([str(folder), "--review", "IMG_0.png"]) == 0
     assert annotate.main([str(folder), "--review", "ない.png"]) == 1
+
+
+# ---------------------------------------------------------------- ハーフ判
+
+
+def test_half_frames(tmp_path, monkeypatch, capsys):
+    """1枚に2コマ。記録も重ね描きも、コマごとに分ける"""
+    s = half_scene()
+    cv2.imencode(".png", render(s))[1].tofile(tmp_path / "IMG_1.png")
+    titles = []
+
+    def record(a, title):
+        titles.append(title)
+        c = s.frame_center - 19 * (2 - len(titles))
+        q = s.truth.to_px([(c - 8.7, 14.2), (c + 8.7, 14.2), (c, 2.1), (c, 26.3)])
+        a.marks = {k: (round(float(x), 2), round(float(y), 2)) for k, (x, y) in zip("LRTB", q)}
+        return True
+
+    monkeypatch.setattr(annotate, "annotate", record)
+    monkeypatch.setattr(annotate.cv2, "destroyAllWindows", lambda: None)
+    assert annotate.main([str(tmp_path), "--half"]) == 0
+    assert ["左から1つ目" in titles[0], "左から2つ目" in titles[1], len(titles)] == [True, True, 2]
+    assert annotate.main([str(tmp_path), "--half"]) == 0 and len(titles) == 2  # もう残っていない
+    assert overlay.main([str(tmp_path), "--half"]) == 0
+    text = capsys.readouterr().out
+    assert "2コマ" in text and "0.3mm超 0" in text and "警告" not in text
+    assert sorted(p.name for p in (tmp_path / "検出結果").iterdir()) == ["IMG_1.png_1.jpg", "IMG_1.png_2.jpg", "検出結果.csv"]

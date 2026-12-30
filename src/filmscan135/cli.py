@@ -24,7 +24,9 @@ from .app.sidecar import Sidecar
 from .app.strips import StripStore, clean_cache
 from .core.exceptions import FilmScanError
 from .core.models import Confidence, RollSettings
+from .imaging.constants import FORMATS, FULL, HALF
 from .imaging.loader import list_images
+from .imaging.names import split_name
 from .imaging.roll import mixed_film
 from .imaging.saver import EXTENSIONS, ON_CONFLICT
 
@@ -53,6 +55,7 @@ def _parser() -> argparse.ArgumentParser:
     ap.add_argument("--out", type=Path, help="書き出し先(既定は、写真のフォルダの中の positive)")
     ap.add_argument("--format", choices=EXTENSIONS, default="jpeg", help="jpeg=8bit、tiff=16bit(既定は jpeg)")
     ap.add_argument("--quality", type=_quality, default=94, help="JPEGの品質(既定は 94)")
+    ap.add_argument("--half", action="store_true", help="ハーフ判(18×24mm)のフィルム。1枚の写真に全体が写っているコマを、すべて切り出す")
     ap.add_argument("--mirror", action="store_true", help="裏返しに写したフィルム。左右を反転する")
     ap.add_argument("--perforation", action="store_true", help="パーフォレーション(送り穴)まで含めて切り出す")
     ap.add_argument("--on-conflict", choices=ON_CONFLICT, default="suffix",
@@ -61,6 +64,11 @@ def _parser() -> argparse.ArgumentParser:
     ap.add_argument("--contact-sheet", action="store_true", help="書き出すコマを1枚に並べた画像(コンタクトシート)も作る")
     ap.add_argument("--jobs", type=_jobs, help="同時に動かすプロセスの数(既定は、空きメモリとCPUから決める)")
     return ap
+
+
+def _names(names) -> str:
+    """コマの名前。ハーフ判では、写真の中での番号を付ける(IMG_0001.HEIC の2)"""
+    return ", ".join(photo if n is None else f"{photo} の{n}" for photo, n in map(split_name, names))
 
 
 def _progress(text: str, end: bool = False) -> None:
@@ -78,7 +86,8 @@ def main(argv: list[str] | None = None) -> int:
     if not o.folder.is_dir():
         ap.error(f"フォルダがありません: {o.folder}")
     settings = RollSettings(include_perforation=o.perforation, mirror=o.mirror, output_dir=o.out,
-                            output_format=o.format, jpeg_quality=o.quality, on_conflict=o.on_conflict, contact_sheet=o.contact_sheet)
+                            output_format=o.format, jpeg_quality=o.quality, on_conflict=o.on_conflict, contact_sheet=o.contact_sheet,
+                            film_format=(HALF if o.half else FULL).name)
     try:
         out = output_folder(o.folder, settings)
     except ValueError as ex:
@@ -91,7 +100,7 @@ def main(argv: list[str] | None = None) -> int:
     previous = signal.signal(signal.SIGINT, lambda *_: cancel.set())
     with logging_to_file():
         clean_cache()
-        strips = StripStore(len(photos))
+        strips = StripStore(len(photos) * (2 if o.half else 1))
         try:
             return _run(o, photos, settings, out, cancel, strips)
         except FilmScanError as ex:
@@ -113,14 +122,14 @@ def _run(o: argparse.Namespace, photos: list[Path], settings: RollSettings, out:
         print(f"{o.folder}  {len(photos)}枚(同時に{workers.n}枚ずつ処理)")
         if Sidecar(o.folder).exists():
             print("画面で決めた設定(裏返し、確定、書き出さない、など)は使いません。必要なものは引数で指定してください")
-        found = {}
-        for a in workers.analyze(photos, cancel):
-            found[a.frame_id] = strips.put(a)
+        found: dict[str, list] = {}
+        for a in workers.analyze(photos, cancel, FORMATS[settings.film_format]):
+            found.setdefault(a.path.name, []).append(strips.put(a))
             _progress(f"解析しています {len(found)} / {len(photos)}", len(found) == len(photos))
         if cancel.is_set():
             print("中止しました。書き出したファイルはありません")
             return 1
-        frames, roll = _decide([found[p.name] for p in photos], strips)
+        frames, roll = _decide([a for p in photos for a in found[p.name]], strips)
         _report(frames, roll)
         plan = plan_export(o.folder, photos, frames, settings, include_unreviewed=o.include_unreviewed)
         sheet = ContactSheet(o.folder, plan.jobs, settings)
@@ -130,24 +139,24 @@ def _run(o: argparse.Namespace, photos: list[Path], settings: RollSettings, out:
             _progress(f"書き出しています {len(results)} / {len(plan.jobs)}", len(results) == len(plan.jobs))
 
     count = Counter(r.status for r in results)
-    print(f"\n書き出し {count[ExportStatus.SAVED]}枚 → {out}({time.perf_counter() - start:.0f}秒)")
+    print(f"\n書き出し {count[ExportStatus.SAVED]}コマ → {out}({time.perf_counter() - start:.0f}秒)")
     if sheet.path:
         print(f"コンタクトシート {sheet.path.name}")
     if sheet.error:
         print(f"コンタクトシートを作れませんでした: {sheet.error}")
     if count[ExportStatus.SKIPPED]:
-        print(f"同じ名前のファイルがあるので書き出さなかった写真 {count[ExportStatus.SKIPPED]}枚")
+        print(f"同じ名前のファイルがあるので書き出さなかったコマ {count[ExportStatus.SKIPPED]}コマ")
     if plan.unreviewed:
         what = "確かめていない要確認のコマを含みます" if o.include_unreviewed else \
             "要確認のコマは除きました(書き出すには --include-unreviewed)"
-        print(f"{what}: {len(plan.unreviewed)}枚  {', '.join(plan.unreviewed)}")
+        print(f"{what}: {len(plan.unreviewed)}コマ  {_names(plan.unreviewed)}")
     if plan.no_frame:
-        print(f"枠を決められず、書き出せなかった写真 {len(plan.no_frame)}枚  {', '.join(plan.no_frame)}")
+        print(f"枠を決められず、書き出せなかったコマ {len(plan.no_frame)}コマ  {_names(plan.no_frame)}")
     for r in results:
         if r.status is ExportStatus.FAILED:
-            print(f"失敗 {r.frame_id}: {r.error}({r.detail})")
+            print(f"失敗 {_names([r.frame_id])}: {r.error}({r.detail})")
     if count[ExportStatus.CANCELLED]:
-        print(f"中止しました。残り {count[ExportStatus.CANCELLED]}枚は書き出していません")
+        print(f"中止しました。残り {count[ExportStatus.CANCELLED]}コマは書き出していません")
     return 1 if plan.no_frame or sheet.error or count[ExportStatus.FAILED] or count[ExportStatus.CANCELLED] else 0
 
 
@@ -160,14 +169,14 @@ def _decide(items, strips: StripStore):
 def _report(frames: list[Frame], roll) -> None:
     for f in frames:
         d = f.decision
-        print(f"  {f.analysis.frame_id}  {LABELS[d.confidence]}{'  180度回転' if d.turned else ''}"
+        print(f"  {_names([f.analysis.frame_id])}  {LABELS[d.confidence]}{'  180度回転' if d.turned else ''}"
               f"{'  ' + ' / '.join(d.reasons) if d.reasons else ''}")
     count = Counter(f.decision.confidence for f in frames)
     print("  ".join(f"{LABELS[c]} {count[c]}" for c in Confidence))
     if roll.phi is None and not mixed_film(roll):
         print("ロールの基準を求められませんでした。確信度を下げて続けます")
     if mixed_film(roll):
-        print("別のフィルムが混ざっている可能性があります" + (f": {', '.join(roll.mixed)}" if roll.mixed else ""))
+        print("別のフィルムが混ざっている可能性があります" + (f": {_names(roll.mixed)}" if roll.mixed else ""))
 
 
 if __name__ == "__main__":

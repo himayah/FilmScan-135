@@ -17,6 +17,7 @@ from pathlib import Path
 
 from ..core.exceptions import SettingsSaveError
 from ..core.models import FrameSettings, RollSettings, ToneSettings
+from ..imaging.constants import FORMATS, FULL
 from ..imaging.saver import EXTENSIONS, ON_CONFLICT
 from .paths import local_data
 
@@ -26,7 +27,8 @@ NAME = "filmscan135.json"
 APP = "filmscan135"
 # 検出の方式を変えたら上げる。そのときは必ず、前の版を読む処理(辺を動かしたコマの approved を外す)を _parse に足すこと。
 # 足さないと、前の版の設定がすべて「壊れている」扱いになる。1 は使われなかった旧設計なので読まない
-VERSION = 2
+VERSION = 3
+FULL_VERSION = 2  # 通常サイズのフォルダ。中身は2のままなので、前の版のアプリでも読めるように、2と書く
 
 # 手で指定できる範囲(GUI設計書5.2、5.3)
 GAMMA, BLACK, WHITE = (0.6, 2.4), (-0.2, 0.4), (-0.2, 0.6)
@@ -106,7 +108,7 @@ class Sidecar:
     def save(self, roll: RollSettings, items: dict[str, Item]) -> Path:
         """保存した場所を返す。どちらの場所にも書けないか、読み直せない値があれば SettingsSaveError"""
         data = {
-            "schema_version": VERSION,
+            "schema_version": FULL_VERSION if roll.film_format == FULL.name else VERSION,
             "app": APP,
             "saved_at": datetime.now().astimezone().isoformat(timespec="milliseconds"),
             "roll_settings": _roll_json(roll),
@@ -179,7 +181,7 @@ def _different(x, default, names) -> dict:
 
 def _roll_json(r: RollSettings) -> dict:
     out = _different(r, RollSettings(), ("mirror", "include_perforation", "output_format", "jpeg_quality",
-                                         "tiff_bit_depth", "on_conflict", "contact_sheet"))
+                                         "tiff_bit_depth", "on_conflict", "contact_sheet", "film_format"))
     if r.output_dir is not None:
         out["output_dir"] = str(r.output_dir)
     return out
@@ -207,7 +209,7 @@ def _parse(raw: bytes) -> tuple[datetime, RollSettings, dict[str, Item]]:
         raise ValueError(f"app: {data.get('app')!r}")
     if version > VERSION:
         raise _TooNew
-    if version < VERSION:
+    if version < FULL_VERSION:
         raise ValueError(f"schema_version: {version}")
     saved_at = datetime.fromisoformat(_text(data.get("saved_at"), "saved_at"))
     if saved_at.tzinfo is None:
@@ -227,6 +229,7 @@ def _parse_roll(x: dict) -> RollSettings:
         "tiff_bit_depth": lambda v, at: _choice(v, (8, 16), at),
         "on_conflict": lambda v, at: _choice(v, ON_CONFLICT, at),
         "contact_sheet": _flag,
+        "film_format": lambda v, at: _choice(v, FORMATS, at),
     }))
 
 

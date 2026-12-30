@@ -17,6 +17,7 @@ from ..core.models import (
     FrameAnalysis,
     FrameBox,
     FrameDecision,
+    FrameFormat,
     FrameSettings,
     RollValues,
 )
@@ -26,7 +27,9 @@ from .frame_finder import coarse, refine_lr, refine_tb
 from .gap import darkness, gap_widths, is_disputed, refine_pair
 from .lattice import fit_lattice, px_to_film, wrap
 from .loader import encoded_gray, load_rgb
+from .names import frame_name
 from .roll import lattice_ok, misfit, trusted_mean, turned_roll
+from .row import find_row, whole_frames
 from .strip import detection_strip, u_range, visible_range
 
 log = logging.getLogger(__name__)
@@ -71,7 +74,68 @@ def analyze(path: Path) -> FrameAnalysis:
     except Exception:  # 1枚の失敗で、ほかのコマの処理を止めない
         log.exception("%s 解析に失敗", path.name)
         error = FilmScanError.user_message
-    return FrameAnalysis(path.name, path, size, None, None, None, None, None, None, None, None, None, error)
+    return _failed(path, path.name, size, error)
+
+
+def _failed(path: Path, name: str, size: tuple[int, int] | None, error: str, fmt: FrameFormat | None = None) -> FrameAnalysis:
+    return FrameAnalysis(name, path, size, None, None, None, None, None, None, None, None, None, error, format=fmt)
+
+
+def analyze_photo(path: Path, fmt: FrameFormat = C.FULL) -> list[FrameAnalysis]:
+    """1枚の写真に写っているコマの解析。通常サイズではいつも1つ。例外は出さず、失敗は error に入れる(1つだけ返す)"""
+    if fmt == C.FULL:
+        return [analyze(path)]
+    path, size = Path(path), None
+    try:
+        gray = encoded_gray(load_rgb(path))
+        size = (gray.shape[1], gray.shape[0])
+        return _analyze_row(path, gray, fmt)
+    except FilmScanError as ex:
+        log.warning("%s 解析に失敗: %s", path.name, ex)
+        error = ex.user_message
+    except Exception:
+        log.exception("%s 解析に失敗", path.name)
+        error = FilmScanError.user_message
+    return [_failed(path, frame_name(path.name, 1), size, error, fmt)]
+
+
+def _analyze_row(path: Path, gray: np.ndarray, fmt: FrameFormat) -> list[FrameAnalysis]:
+    """写真に全体が写っているコマを、フィルム座標の左から順に。
+
+    反りをならした座標にすると、縁はほぼまっすぐで、コマ送りも規格どおりになる。その後は、コマごとに
+    帯を切り出し、通常サイズと同じ方法で縁を測る
+    """
+    m, info = fit_lattice(gray)
+    log.info("%s %s", path.name, info)
+
+    def make_strip():
+        u0, u1 = u_range(m, gray.shape)
+        visible = visible_range(m, gray.shape)
+        return u0, u1, visible, *cover_film_ends(detection_strip(gray, m, u0, u1), u0, visible, rebate=True)
+
+    u0, u1, visible, strip, film, _ = make_strip()
+    middle = float(px_to_film(m, (gray.shape[1] / 2, gray.shape[0] / 2))[0, 0])
+    row = find_row(strip, u0, _seen(film, visible), middle, fmt)
+    log.info("%s %s", path.name, row)
+    m = replace(m, curl=row.curl)
+    u0, u1, visible, strip, film, film_mid = make_strip()
+    found = []
+    for n, center in enumerate(whole_frames(row, _seen(film, visible), fmt), 1):
+        a, b = max(u0, round(center) - C.ROW_STRIP), min(u1, round(center) + C.ROW_STRIP)
+        part = np.ascontiguousarray(strip[:, round((a - u0) * C.STRIP_PPM):round((b - u0) * C.STRIP_PPM)])
+        c = coarse(part, a, b, fmt=fmt, around=center)
+        left, right = refine_lr(part, a, c.center, c.width)
+        top, bottom = refine_tb(part, a, left.mid, right.mid, *fmt.tb, fmt.tb_range[0])
+        found.append(FrameAnalysis(
+            frame_id=frame_name(path.name, n), path=path, size=(gray.shape[1], gray.shape[0]), map=m, lattice=info,
+            u0=float(a), u1=float(b), visible=visible, strip=part.astype(np.float16), coarse_c=c.center,
+            coarse_margin=c.margin, box0=FrameBox(left, right, top, bottom), film=film, film_mid=film_mid,
+            gaps=gap_widths(part, a, _seen(film, visible), left, right, fmt), format=fmt, around=center))
+    return found
+
+
+def _format(a: FrameAnalysis) -> FrameFormat:
+    return a.format or C.FULL
 
 
 def _analyze(path: Path, gray: np.ndarray) -> FrameAnalysis:
@@ -110,14 +174,24 @@ def _seen(film: tuple[float, float], visible: tuple[float, float]) -> tuple[floa
 # ---------------------------------------------------------------- 第2パス
 
 
+def _ways(a: FrameAnalysis, roll: RollValues) -> list[RollValues]:
+    """そのコマで考える、置いた向きごとのロール値。ハーフ判の向きは、写真ごとにロール値と一緒に決めてある"""
+    if not roll.turned:
+        return [roll]
+    if a.format is None:
+        return [roll, turned_roll(roll)]
+    return [turned_roll(roll)] if a.frame_id in roll.turned else [roll]
+
+
 def decide(a: FrameAnalysis, roll: RollValues, s: FrameSettings) -> FrameDecision:
     """ロール値を使った最終決定。s のうち使うのは center_px と edge_offset_mm だけ"""
     if a.map is None:
         return FrameDecision(None, Confidence.FAILED, (a.error,))
     strip = a.strip.astype(np.float32)
     near = None if s.center_px is None else float(px_to_film(a.map, s.center_px)[0, 0])
-    ways = [roll, turned_roll(roll)] if roll.turned else [roll]
-    c = coarse(strip, a.u0, a.u1, [w.phi for w in ways if w.phi is not None], near, _search_widths(roll.width))
+    ways = _ways(a, roll)
+    c = coarse(strip, a.u0, a.u1, [w.phi for w in ways if w.phi is not None], near,
+               _search_widths(roll.width, _format(a)), fmt=_format(a), around=a.around)
 
     left, right = refine_lr(strip, a.u0, c.center, c.width)
     weakest = min(left.score, right.score)  # 置き換える前の得点
@@ -156,7 +230,7 @@ def decide(a: FrameAnalysis, roll: RollValues, s: FrameSettings) -> FrameDecisio
         review.append(NO_WIDTH)  # コマ長は既定値なので、カメラによっては2mm以上違う
     review += unsure
 
-    top, bottom, turned = _find_tb(strip, a.u0, left, right, ways)
+    top, bottom, turned = _find_tb(strip, a.u0, left, right, ways, _format(a).tb_range[1])
     if _is_cut(left, right, roll.width, a.visible):
         review.append(CUT)
     if (conf is Confidence.HIGH and not review and weakest < C.STRONG
@@ -164,6 +238,7 @@ def decide(a: FrameAnalysis, roll: RollValues, s: FrameSettings) -> FrameDecisio
         review.append(WEAK_AND_WIDTH)
 
     way = ways[turned]
+    turned = turned or way is not roll
     top, bottom = _settle_tb(top, way.top, is_top=True), _settle_tb(bottom, way.bottom, is_top=False)
     if conf is Confidence.HIGH and not review:
         if top.source is bottom.source is EdgeSource.ROLL:
@@ -187,14 +262,14 @@ def _roll_widths(width: float) -> tuple[float, float]:
     return width - C.COARSE_ROLL, width + C.COARSE_ROLL
 
 
-def _search_widths(width: float) -> tuple[float, float]:
+def _search_widths(width: float, fmt: FrameFormat = C.FULL) -> tuple[float, float]:
     """粗探索のコマ長の範囲。ロールのコマ長が既定の範囲から大きく外れたカメラでだけ、ロールのコマ長の前後にする。
 
     いつもロールのコマ長に合わせると、フォルダの中にコマ長の違うコマがあるときに誤る
     """
     lo, hi = _roll_widths(width)
-    away = hi < C.COARSE_WIDTHS[0] or lo > C.COARSE_WIDTHS[1]
-    return (lo, hi) if away else C.COARSE_WIDTHS
+    away = hi < fmt.widths[0] or lo > fmt.widths[1]
+    return (lo, hi) if away else fmt.widths
 
 
 def _found_again(strip: np.ndarray, a: FrameAnalysis, left: EdgeCurve, right: EdgeCurve, width: float) -> bool:
@@ -206,7 +281,7 @@ def _found_again(strip: np.ndarray, a: FrameAnalysis, left: EdgeCurve, right: Ed
     if not (left.source is right.source is EdgeSource.MEASURED and min(left.score, right.score) >= C.WEAK
             and abs(right.mid - left.mid - width) <= C.WEAK_WIDTH):
         return False
-    c = coarse(strip, a.u0, a.u1, widths=_roll_widths(width))
+    c = coarse(strip, a.u0, a.u1, widths=_roll_widths(width), fmt=_format(a), around=a.around)
     l, r = refine_lr(strip, a.u0, c.center, c.width)
     return abs((l.mid + r.mid) - (left.mid + right.mid)) / 2 < C.AGREE
 
@@ -279,7 +354,7 @@ class _Gap:
     @cached_property
     def _dark(self) -> tuple[np.ndarray, np.ndarray]:
         a = self.a
-        return darkness(self.strip, a.u0, a.u1, _seen(a.film, a.visible), self.roll.width)
+        return darkness(self.strip, a.u0, a.u1, _seen(a.film, a.visible), self.roll.width, _format(a), a.around)
 
     def _clear_at(self, centers: np.ndarray) -> np.ndarray:
         """それぞれの中心の近くに、両側の間が素抜けになる位置があるか"""
@@ -291,8 +366,8 @@ class _Gap:
         """ロールの位相に合う位置のうち、両側の間が素抜けになるのはここだけか"""
         u, dark = self._dark
         dark = np.where(np.isnan(dark), np.inf, dark)
-        half = C.FRAME_PITCH / 2
-        away = np.abs((u - center + half) % C.FRAME_PITCH - half)  # コマは38mmごとに並ぶ
+        pitch = _format(self.a).pitch
+        away = np.abs((u - center + pitch / 2) % pitch - pitch / 2)  # コマはコマ送りごとに並ぶ
         others = (away > C.COARSE_ALT) & (np.min([np.abs(wrap(u - w.phi)) for w in self.ways], 0) < C.PHASE_TOL)
         return bool(dark[away <= C.CLEAR_TOL].min(initial=np.inf) <= C.CLEAR_MAX
                     and dark[others].min(initial=np.inf) >= C.DARK_MIN)
@@ -386,7 +461,8 @@ class _Gap:
         if DISAGREE in doubts:
             if wide:
                 return [DISAGREE]
-            c = coarse(self.strip, self.a.u0, self.a.u1, widths=_roll_widths(self.roll.width), allowed=self._clear_at)
+            c = coarse(self.strip, self.a.u0, self.a.u1, widths=_roll_widths(self.roll.width), allowed=self._clear_at,
+                       fmt=_format(self.a), around=self.a.around)
             if abs(c.center - center) >= C.AGREE or c.margin < C.MARGIN_MIN:
                 return [DISAGREE]
         elif wide:
@@ -440,14 +516,14 @@ def _settle_film_end(left: EdgeCurve, right: EdgeCurve, width: float, film: tupl
 
 
 def _find_tb(strip: np.ndarray, u0: float, left: EdgeCurve, right: EdgeCurve, ways: list[RollValues],
-             ) -> tuple[EdgeCurve, EdgeCurve, bool]:
+             reach: float) -> tuple[EdgeCurve, EdgeCurve, bool]:
     """上下辺と、180度回して置かれたコマかどうか。向きは、位相と上下辺が合う方(同じなら多い方)
 
     上下辺は向きごとに違う範囲を探すが、向きを比べるときは、得点の高い方の測定値を両方に使う。
     向きごとの測定値で比べると、辺が見つからなかった向きの方が「ずれがない」ことになる
     """
     center = (left.mid + right.mid) / 2
-    found = [refine_tb(strip, u0, left.mid, right.mid, w.top, w.bottom, C.TB_RANGE) for w in ways]
+    found = [refine_tb(strip, u0, left.mid, right.mid, w.top, w.bottom, reach) for w in ways]
     means = [trusted_mean(max(edges, key=lambda e: e.score)) for edges in zip(*found)]
     fits = [misfit(w, center, *means) for w in ways]
     turned = len(ways) > 1 and bool(fits[1] < fits[0])
@@ -508,16 +584,14 @@ def candidates(a: FrameAnalysis, roll: RollValues, d: FrameDecision) -> list[flo
     """枠を動かすときに吸着する、コマの中心の一覧 [mm]。左から順(4.7)"""
     if a.map is None:
         return []
-    ways = [roll]
-    if roll.turned:
-        ways.append(turned_roll(roll))
-        if d.turned:
-            ways.reverse()
+    ways = _ways(a, roll)
+    if d.turned:
+        ways.reverse()
     starts = [w.phi for w in ways if w.phi is not None] or [a.coarse_c]
-    mid = (a.u0 + a.u1) / 2
+    mid = (a.u0 + a.u1) / 2 if a.around is None else a.around
     found: list[float] = []
     for u in [p + k * C.PITCH for p in starts for k in range(-20, 21)] + [a.coarse_c]:
         # 重なるものは、先に挙げた方(そのコマの向き)だけを残す
-        if abs(u - mid) <= C.CANDIDATE_RANGE and all(abs(u - x) >= C.PHASE_TOL for x in found):
+        if abs(u - mid) <= _format(a).candidate_range and all(abs(u - x) >= C.PHASE_TOL for x in found):
             found.append(float(u))
     return sorted(found)

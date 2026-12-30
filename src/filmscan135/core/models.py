@@ -28,6 +28,22 @@ class EdgeSource(str, Enum):
     MANUAL = "manual"
 
 
+@dataclass(frozen=True)
+class FrameFormat:
+    """判型ごとの寸法 [mm]。値は imaging.constants の FULL と HALF"""
+
+    name: str  # 設定に保存する名前
+    pitch: float  # コマ送り
+    widths: tuple[float, float]  # コマ長の範囲
+    width: float  # 基準のコマが足りないときのコマ長
+    tb: tuple[float, float]  # 同じく、上下辺の位置
+    tb_range: tuple[float, float]  # 上下辺を探す、前後の幅。単独判定 / 最終決定
+    tb_sd: float  # 置いた向きの判別に使う、上下辺の位置のばらつきの目安
+    gap_start: float  # 隣のコマの縁を探す、縁からの距離
+    candidate_range: float  # 手動で動かすときの、中央からの範囲
+    quad_aspect: float  # 四隅の指定で切り出すときの、高さ/幅(幅はフィルムの長手方向)
+
+
 @dataclass(frozen=True, eq=False)
 class FilmMap:
     """フィルム座標 (u, v) [mm] → 元画像 [px]。計算は imaging.lattice.film_to_px。"""
@@ -35,6 +51,7 @@ class FilmMap:
     H: np.ndarray  # 3x3
     coef: np.ndarray | None  # 残差の多項式 (4または8)x2 [px]
     u_range: tuple[float, float]  # 多項式を使う範囲。外側は端の値で止める
+    curl: tuple[float, float] = (0.0, 0.0)  # 反りでフィルムの中央が大きく写る割合と、そのとき動かない u。ハーフ判だけ
 
 
 @dataclass(frozen=True)
@@ -93,7 +110,7 @@ class LatticeInfo:
 class FrameAnalysis:
     """第1パスの結果。失敗したコマ(error がある)では、path より後の、求められなかった値が None になる"""
 
-    frame_id: str  # 拡張子付きファイル名。識別はすべてこれで行う
+    frame_id: str  # 拡張子付きファイル名。ハーフ判では、その後に "|1" のような番号。識別はすべてこれで行う
     path: Path
     size: tuple[int, int] | None  # 幅、高さ。None=画像を読めなかった
     map: FilmMap | None
@@ -109,6 +126,8 @@ class FrameAnalysis:
     film: tuple[float, float] = (-np.inf, np.inf)  # フィルムのある長手方向の範囲。±inf=その側に切り口が写っていない
     gaps: tuple[float, ...] = ()  # 隣のコマとの間の幅。両側の縁がはっきり測れた所だけ
     film_mid: tuple[float, float] = (-np.inf, np.inf)  # film と同じ範囲を、コマの高さの中央で。切り口が傾くと違う
+    format: FrameFormat | None = None  # 判型。None=通常サイズ
+    around: float | None = None  # コマを探す範囲の中央。None=写っている範囲の中央
 
 
 @dataclass(frozen=True)
@@ -118,7 +137,7 @@ class RollValues:
     top: float
     bottom: float
     n_frames: int  # 多い方の向きに置いたコマの値
-    turned: tuple[str, ...] = ()  # 180度回して置かれた基準コマ。空なら逆向きは考えない
+    turned: tuple[str, ...] = ()  # 180度回して置かれた基準コマ。空なら逆向きは考えない。ハーフ判では、基準でないコマも含む
     mixed: tuple[str, ...] = ()  # 別のフィルムの疑いがあるコマ。警告の要否は roll.mixed_film で決める
     width_sd: float = 0.05  # 基準コマのコマ長のばらつき。片側の縁を推定するときの重みに使う
     phase_sd: float = 0.05  # 同じく、位相のばらつき
@@ -190,3 +209,4 @@ class RollSettings:
     tiff_bit_depth: int = 16
     on_conflict: str = "suffix"
     contact_sheet: bool = False  # コンタクトシートも作る
+    film_format: str = "full"  # 判型。FrameFormat.name

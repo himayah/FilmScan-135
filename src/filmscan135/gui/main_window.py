@@ -7,7 +7,7 @@ import logging
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QFontMetrics, QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtGui import QActionGroup, QFontMetrics, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFileDialog,
@@ -126,10 +126,22 @@ class MainWindow(QMainWindow):
         self.undo_action = edit.addAction("元に戻す", QKeySequence("Ctrl+Z"), c.undo)
         self.redo_action = edit.addAction("やり直す", QKeySequence("Ctrl+Y"), c.redo)
         film = m.addMenu("フィルム")
+        group = QActionGroup(self)
+        self.film_actions = {}
+        for name, text in strings.FILM.items():  # 「全コマ」の選択欄と同じもの
+            a = self.film_actions[name] = group.addAction(film.addAction(text, lambda n=name: self._choose_film(n)))
+            a.setCheckable(True)
+            a.setToolTip(strings.FILM_TIP)
+        film.setToolTipsVisible(True)
+        film.addSeparator()
         self.reanalyze_action = film.addAction("解析し直す", c.reanalyze)
         for key, quarters in (("R", 3), ("Shift+R", 1), ("F", 2)):
             QShortcut(QKeySequence(key), self, lambda q=quarters: self._rotate(q))
         self._show_recent()
+
+    def _choose_film(self, name: str) -> None:
+        self.controller.set_format(name)
+        self._refresh()  # 変えられなかったときは、印を元に戻す
 
     def _show_recent(self) -> None:
         folders = self._memory.recent
@@ -218,6 +230,9 @@ class MainWindow(QMainWindow):
         for x in (self.export_button, self.export_action):
             x.setEnabled(opened and s.ready)
         self.reanalyze_action.setEnabled(s is not None)
+        for name, a in self.film_actions.items():
+            a.setEnabled(opened)
+            a.setChecked(opened and name == s.roll_settings.film_format)
         self.undo_action.setEnabled(opened and s.can_undo)
         self.redo_action.setEnabled(opened and s.can_redo)
         self.progress.setVisible(busy)
@@ -243,7 +258,7 @@ class MainWindow(QMainWindow):
         n, left = counts[Category.REVIEW], len(s.not_analyzed)
         text = (f"<span style='color:{theme.WARN}'>! 要確認 {n}</span>" if n
                 else f"<span style='color:{theme.OK}'>✓ 要確認なし</span>")
-        return f"{total}コマ　{text}" + (f"　未解析 {left}" if left else "")
+        return f"{len(s.names)}コマ　{text}" + (f"　未解析 {left}" if left else "")
 
     # ------------------------------------------------------------ 操作
 

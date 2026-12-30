@@ -20,6 +20,8 @@ from ..app.batch import ContactSheet, ExportJob, ExportResult, Workers
 from ..app.roll_session import Category, DecideJob, RollSession, SettleJob, Settled
 from ..core.exceptions import FilmScanError, SettingsSaveError
 from ..core.models import FrameAnalysis, FrameBox, FrameDecision, RollSettings, ToneSettings
+from ..imaging import constants as C
+from ..imaging.names import split_name
 from ..imaging.pipeline import move_edges
 from ..imaging.render import outside_photo, valid_quad
 from ..imaging.roll import mixed_film
@@ -138,8 +140,6 @@ class Controller(QObject):
             log.error("解析し直せない: %s", ex)
             self.error.emit(f"フォルダを開けませんでした。\n{self.session.folder}\n\n{ex.strerror or ex}")
             return
-        if self.current not in self.session.names:
-            self.current = None
         self._closed_notices.clear()
         self._enter()
 
@@ -153,6 +153,9 @@ class Controller(QObject):
         self.filter = None
         self._asked, self._failed = set(), set()  # 前のものは、まだ計算しているものが持っている
         self.pictures.reset(self.session)
+        if self.current is not None and self.current not in (names := self.session.names):
+            photo = split_name(self.current)[0]  # ハーフ判の2コマ目からは、解析が終わるまでなくなる。同じ写真を開いておく
+            self.current = next((n for n in names if split_name(n)[0] == photo), None)
         if self.current is not None:
             self.pictures.open(self.current)
         self.session_changed.emit()
@@ -168,11 +171,11 @@ class Controller(QObject):
         if s.analyzing or self.exporting or not s.not_analyzed:
             return
         self.stopping = False
-        number, paths = s.number, s.start_analysis()
+        number, paths, fmt = s.number, s.start_analysis(), s.format
 
         def work(cancel: threading.Event) -> Iterator[FrameAnalysis]:
             with self._workers() as w:
-                yield from w.analyze(paths, cancel)
+                yield from w.analyze(paths, cancel, fmt)
 
         def item(a: FrameAnalysis) -> None:
             if self.session is s and s.add_analysis(number, a):
@@ -209,7 +212,8 @@ class Controller(QObject):
         self._failed.clear()
         self._after()
         n, left = s.counts()[Category.REVIEW], len(s.not_analyzed)
-        self.message.emit((f"解析を中止しました。残りは {left}コマです。" if left else "解析が終わりました。")
+        unit = "コマ" if s.format == C.FULL else "枚"  # ハーフ判では、解析していない写真に何コマあるか分からない
+        self.message.emit((f"解析を中止しました。残りは {left}{unit}です。" if left else "解析が終わりました。")
                           + (f"要確認が {n}コマあります。" if n else "要確認のコマはありません。"))
 
     def stop_analysis(self) -> None:
@@ -220,8 +224,8 @@ class Controller(QObject):
 
     @property
     def progress(self) -> tuple[int, int]:
-        """(解析が終わったコマ, 全部)"""
-        total = len(self.session.names)
+        """(解析が終わった写真, 全部)"""
+        total = len(self.session.photos)
         return total - len(self.session.not_analyzed), total
 
     def shutdown(self) -> None:
@@ -432,6 +436,14 @@ class Controller(QObject):
             return False
         self.message.emit(f"{len(self.session.names)}コマすべてを、"
                           + ("パーフォレーションまで含めて切り出します。" if on else "画像の部分だけ切り出します。"))
+        return True
+
+    def set_format(self, name: str) -> bool:
+        """コマの大きさ(判型)。コマの分け方が変わるので、解析し直す"""
+        if self.exporting or not self.session.set_roll(film_format=name):
+            return False
+        self._closed_notices.clear()
+        self._enter()
         return True
 
     def set_output(self, **changes) -> bool:
