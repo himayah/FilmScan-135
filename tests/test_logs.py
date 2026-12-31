@@ -1,6 +1,7 @@
 """ログのファイル(設計書9章)"""
 
 import logging
+import sys
 
 import pytest
 
@@ -31,6 +32,20 @@ def lines(folder):
     return sorted(x for p in folder.iterdir() for x in p.read_text("utf-8").splitlines())
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="Mac では、開いているファイルの名前も変えられる")
+def test_nothing_is_lost_while_another_app_is_open_on_mac(small, capsys, monkeypatch):
+    """片方が入れ替えても、もう片方は、名前の変わったファイルに書き続ける。上限を超えると、自分も入れ替える"""
+    monkeypatch.setattr(logs, "FILES", 50)
+    start, folder = small
+    first, second = start(), start()
+    for i in range(0, 80, 2):
+        write(first, [i])
+        write(second, [i + 1])
+    assert capsys.readouterr().err == "" and len(list(folder.iterdir())) > 1
+    assert sorted(int(x[-4:-1]) for x in lines(folder)) == list(range(80))
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="Windows では、開いているファイルの名前を変えられない")
 def test_nothing_is_lost_while_another_app_is_open(small, capsys):
     """2つ起動していると、ファイルの名前を変えられない。上限を超えても書き足し、片方を閉じたら入れ替える"""
     start, folder = small

@@ -1,0 +1,2 @@
+# Mac の起動ファイルは、改行が CRLF だと動かない
+*.command text eol=lf

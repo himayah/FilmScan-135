@@ -8,12 +8,21 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import subprocess
 import sys
+
+_LAUNCHER = "起動.command" if sys.platform == "darwin" else "起動.bat"
 
 
 def _tell(text: str) -> None:
     """PySide6 がなくても出せる知らせ"""
-    ctypes.windll.user32.MessageBoxW(None, text, "filmscan135 を起動できません", 0x10)
+    title = "filmscan135 を起動できません"
+    if sys.platform == "darwin":  # 文言は引数で渡す。スクリプトに埋め込むと、引用符などで壊れる
+        subprocess.run(["/usr/bin/osascript", "-e", "on run argv", "-e",
+                        "display alert (item 1 of argv) message (item 2 of argv) as critical", "-e", "end run", title, text],
+                       check=False, stdout=subprocess.DEVNULL)
+    else:
+        ctypes.windll.user32.MessageBoxW(None, text, title, 0x10)
 
 
 def main() -> int:
@@ -26,7 +35,7 @@ def main() -> int:
         return run(sys.argv)
     except ImportError as ex:
         logging.getLogger(__name__).exception("ライブラリを読み込めない")
-        _tell(f"必要なライブラリを読み込めませんでした。\n「起動.bat」から起動し直してください。\n\n{ex}")
+        _tell(f"必要なライブラリを読み込めませんでした。\n「{_LAUNCHER}」から起動し直してください。\n\n{ex}")
         return 1
     except Exception as ex:
         logging.getLogger(__name__).exception("起動に失敗")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt
@@ -58,7 +59,7 @@ class MainWindow(QMainWindow):
 
     def _build(self) -> None:
         c = self.controller
-        self.open_button = button("フォルダを開く", self.choose_folder, tip="Ctrl+O")
+        self.open_button = button("フォルダを開く", self.choose_folder, tip=f"{strings.CTRL}O")
         self.folder = label("", "sub")
         self.tabs = [button(text, lambda i=i: self.show_page(i), "tab") for i, text in enumerate(("全コマ", "1コマずつ"))]
         group = QButtonGroup(self)
@@ -69,7 +70,7 @@ class MainWindow(QMainWindow):
         self.count = label("", "sub")
         self.stop = button("中止", c.stop_analysis, "small")
         self.resume = button("解析を再開", c.start_analysis, "small")
-        self.export_button = button("書き出す…", self.export, "primary", tip="Ctrl+E")
+        self.export_button = button("書き出す…", self.export, "primary", tip=f"{strings.CTRL}E")
         bar = QWidget(objectName="bar")
         bar.setLayout(row(self.open_button, self.folder, label(" "), *self.tabs, None, self.count, self.stop, self.resume,
                           self.export_button, margins=(12, 4, 12, 4), spacing=8))
@@ -125,6 +126,8 @@ class MainWindow(QMainWindow):
         edit = m.addMenu("編集")
         self.undo_action = edit.addAction("元に戻す", QKeySequence("Ctrl+Z"), c.undo)
         self.redo_action = edit.addAction("やり直す", QKeySequence("Ctrl+Y"), c.redo)
+        if sys.platform == "darwin":  # Mac で一般的な ⇧⌘Z を、メニューに出す。⌘Y も使える
+            self.redo_action.setShortcuts([QKeySequence("Ctrl+Shift+Z"), QKeySequence("Ctrl+Y")])
         film = m.addMenu("フィルム")
         group = QActionGroup(self)
         self.film_actions = {}
@@ -302,6 +305,8 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, e) -> None:
         super().showEvent(e)
+        if sys.platform == "darwin":  # theme.dress が、アプリ全体を暗い表示にしている
+            return
         try:  # タイトルバーも暗くする
             on = ctypes.c_int(1)
             ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(int(self.winId())), 20, ctypes.byref(on), 4)

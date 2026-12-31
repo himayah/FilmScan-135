@@ -12,7 +12,7 @@ from .controller import Controller
 from .result_view import fitted
 
 NAME = Qt.ItemDataRole.UserRole  # コマの名前を入れる場所
-ROW = QSize(200, 74)  # 一覧の1行
+ROW = QSize(150, 74)  # 一覧の1行。幅は下限で、ふだんは一覧の幅まで広がる
 
 
 class FrameDelegate(QStyledItemDelegate):

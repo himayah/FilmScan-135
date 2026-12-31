@@ -972,7 +972,7 @@ def test_export(w, folder):
     assert w.controller.exporting
     wait(lambda: not w.controller.exporting)
     assert d.result_title.text() == "5コマを書き出しました" and not d.retry.isVisible() and d.open_folder.isEnabled()
-    assert d.result_text.text() == "保存先: …\\ロール1\\positive" and d.result_text.toolTip() == str(folder / "positive")
+    assert d.result_text.text() == os.sep.join(("保存先: …", "ロール1", "positive")) and d.result_text.toolTip() == str(folder / "positive")
     names = [f"{Path(n).stem}_positive.jpg" for n in (HIGH1, TURNED, HIGH2, HIGH3, HIGH4)]
     assert sorted(p.name for p in (folder / "positive").iterdir()) == names
     key(d, ENTER)
@@ -1207,10 +1207,12 @@ def test_missing_library_is_reported(local_data):
 
 def test_other_errors_at_the_start_are_reported(local_data):
     """ライブラリはあっても、読み込みの途中で失敗することがある。何も出さずに終わらない"""
-    code = ("import ctypes, sys\n"
+    code = ("import sys\n"
             "import filmscan135.__main__ as m\n"
-            "def broken(*a, **k): raise OSError('DLLを読めない')\n"
-            "ctypes.WinDLL = broken\n"
+            "class Broken:\n"
+            "    def find_spec(self, name, *_):\n"
+            "        if name == 'filmscan135.app.strips': raise OSError('DLLを読めない')\n"
+            "sys.meta_path.insert(0, Broken())\n"
             "m._tell = print\n"
             "sys.exit(m.main())")
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, env=os.environ | {"PYTHONIOENCODING": "utf-8"}, timeout=60)
@@ -1218,12 +1220,15 @@ def test_other_errors_at_the_start_are_reported(local_data):
     assert "起動に失敗" in (local_data / "logs" / "filmscan135.log").read_text("utf-8")
 
 
-# ---------------------------------------------------------------- 起動.bat
+# ---------------------------------------------------------------- 起動.bat、起動.command
+
+MAC = sys.platform == "darwin"
+LAUNCHER = "起動.command" if MAC else "起動.bat"
 
 
 @pytest.fixture(scope="module")
 def launcher(tmp_path_factory):
-    """起動.bat と、最小の .venv、動いたことを記録するだけの filmscan135。できた後で、フォルダの名前を変えてある"""
+    """起動.bat か 起動.command と、最小の .venv、動いたことを記録するだけの filmscan135。できた後で、フォルダの名前を変えてある"""
     root = tmp_path_factory.mktemp("launcher") / "before"  # .pth は環境の文字コードで読まれるので、英字だけにする
     (root / "src" / "filmscan135").mkdir(parents=True)
     (root / "src" / "filmscan135" / "__main__.py").write_text(
@@ -1231,10 +1236,11 @@ def launcher(tmp_path_factory):
         "pathlib.Path('started.part').write_text(repr((__file__, sys.argv[1:])), 'utf-8')\n"
         "pathlib.Path('started.part').rename('started.txt')\n", "utf-8")
     here = Path(__file__).parents[1]
-    for name in ("起動.bat", "requirements.lock"):
+    for name in (LAUNCHER, "requirements.lock"):
         shutil.copy(here / name, root / name)
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(root / ".venv")], check=True, timeout=120)
-    (root / ".venv" / "Lib" / "site-packages" / "__editable__.filmscan135.pth").write_text(str(root / "src"), "utf-8")
+    packages = next((root / ".venv").glob("lib/python*/site-packages" if MAC else "Lib/site-packages"))
+    (packages / "__editable__.filmscan135.pth").write_text(str(root / "src"), "utf-8")
     shutil.copy(root / "requirements.lock", root / ".venv" / "requirements.lock")
     return root.rename(root.with_name("今の 場所"))
 
@@ -1242,9 +1248,10 @@ def launcher(tmp_path_factory):
 def launch(root, *args):
     (root / "started.txt").unlink(missing_ok=True)
     env = {k: v for k, v in os.environ.items() if k.upper() not in ("PATH", "PYTHONPATH")}
-    env["PATH"] = str(Path(os.environ["SYSTEMROOT"]) / "System32")  # Python が見つからないので、準備に進んだら止まる
-    done = subprocess.run([str(root / "起動.bat"), *args], capture_output=True, stdin=subprocess.DEVNULL, env=env,
-                          creationflags=subprocess.CREATE_NO_WINDOW, timeout=60)
+    # Python が見つからないので、準備に進んだら止まる
+    env["PATH"] = "/usr/bin:/bin" if MAC else str(Path(os.environ["SYSTEMROOT"]) / "System32")
+    done = subprocess.run([str(root / LAUNCHER), *args], capture_output=True, stdin=subprocess.DEVNULL, env=env,
+                          creationflags=0 if MAC else subprocess.CREATE_NO_WINDOW, timeout=60)
     return done.returncode, done.stdout.decode("utf-8", "replace")
 
 
@@ -1266,5 +1273,7 @@ def test_launcher_prepares_when_libraries_differ(launcher, ready):
         code, out = launch(launcher)
     finally:
         shutil.copy(launcher / "requirements.lock", lock)
-    assert code == 1 and "準備をしています" in out and "Python 3.11 以降が見つかりませんでした" in out
+    # Mac では、できている .venv の Python を使って先へ進み、pip がないので止まる
+    reason = "準備に失敗しました" if MAC else "Python 3.11 以降が見つかりませんでした"
+    assert code == 1 and "準備をしています" in out and reason in out
     assert not (launcher / "started.txt").exists()

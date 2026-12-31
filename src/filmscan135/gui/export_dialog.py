@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import os
+import subprocess
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -239,8 +241,11 @@ class ExportDialog(QDialog):
     def _open_folder(self) -> None:
         folder = self._saved_in()
         try:
-            os.startfile(folder)
-        except OSError as ex:
+            if sys.platform == "darwin":
+                subprocess.run(["/usr/bin/open", str(folder)], check=True, capture_output=True)
+            else:
+                os.startfile(folder)
+        except (OSError, subprocess.CalledProcessError) as ex:
             log.error("フォルダを開けない: %s", ex)
             tell(self, f"フォルダを開けませんでした。\n{folder}")
 
@@ -275,4 +280,4 @@ def _page(*items) -> QWidget:
 
 
 def _shorten(folder: Path) -> str:
-    return str(folder) if len(folder.parts) <= 3 else "…\\" + "\\".join(folder.parts[-2:])
+    return str(folder) if len(folder.parts) <= 3 else os.sep.join(("…", *folder.parts[-2:]))

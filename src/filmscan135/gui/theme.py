@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication
 
@@ -28,8 +30,10 @@ MARKS: dict[Category, tuple[str, str]] = {
 
 _ICONS = (Path(__file__).parent / "icons").as_posix()
 
+_FONTS = "'Hiragino Sans'" if sys.platform == "darwin" else "'Yu Gothic UI','Meiryo UI'"
+
 STYLE = f"""
-* {{ font-family:'Yu Gothic UI','Meiryo UI'; font-size:13px; color:{TEXT}; }}
+* {{ font-family:{_FONTS}; font-size:13px; color:{TEXT}; }}
 QMainWindow,QDialog,QWidget#root {{ background:{BACK}; }}
 QMenuBar,QMenu,QStatusBar {{ background:{PANEL}; }}
 QMenuBar::item:selected,QMenu::item:selected {{ background:{SELECTED}; }}
@@ -77,6 +81,8 @@ QToolTip {{ background:#111111; color:{TEXT}; border:1px solid {LINE}; }}
 
 def dress(app: QApplication) -> None:
     app.setStyle("Fusion")
+    if sys.platform == "darwin":  # タイトルバーと、フォルダを選ぶ画面も暗くする
+        app.styleHints().setColorScheme(Qt.ColorScheme.Dark)
     p, role = QPalette(), QPalette.ColorRole
     for r, color in ((role.Window, PANEL), (role.Base, "#151515"), (role.Button, RAISED), (role.Text, TEXT),
                      (role.WindowText, TEXT), (role.ButtonText, TEXT), (role.Highlight, SELECTED),

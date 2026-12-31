@@ -553,7 +553,8 @@ def main() -> int:
     p.add_argument("--out", type=Path, default=OUT, help="画面を入れるフォルダ(既定は docs/images)")
     out = p.parse_args().out.resolve()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as work:
-        os.environ["LOCALAPPDATA"] = str(Path(work) / "local")  # 最近使ったフォルダなど、本物の設定を読み書きしない
+        # 最近使ったフォルダなど、本物の設定を読み書きしない
+        os.environ["HOME" if sys.platform == "darwin" else "LOCALAPPDATA"] = str(Path(work) / "local")
         take(Path(work) / "写真", out)
     return 0
 
