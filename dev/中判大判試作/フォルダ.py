@@ -6,7 +6,7 @@ import copy
 
 import numpy as np
 
-from 四辺検出 import Found, measure, ranked, shape_of, to_ln
+from 四辺検出 import CLOSE, Found, measure, ranked, shape_of, to_ln
 
 NEAR = 0.012  # 縦横比が組と合うとみなす幅。復元の誤差は95%点で0.8%
 BONUS = 1.0
@@ -67,7 +67,7 @@ def predict(quad: np.ndarray, side: int, aspect: float, f: float, size) -> np.nd
     return np.roll(quad_at(s) * f + c, side, 0)
 
 
-def second(small: np.ndarray, found: list[Found], f: float, known: list[tuple[float, int]]) -> list[Found]:
+def second(small: np.ndarray, found: list[Found], f: float, known: list[tuple[float, int]], film: str | None = None) -> list[Found]:
     """組の縦横比に合う四角形を足し、合うものに加点して選び直す"""
     if not found or not known:
         return found
@@ -85,7 +85,7 @@ def second(small: np.ndarray, found: list[Found], f: float, known: list[tuple[fl
                     if any(np.abs(q - t).max() < 0.008 * min(size) for t in tried):
                         continue
                     tried.append(q)
-                    m = measure(x, q, f, close=True)
+                    m = measure(x, q, f, film, CLOSE)
                     if m is not None:
                         pool.append(m)
     for a in pool:
@@ -102,12 +102,19 @@ def is_auto(final: Found, picked: Found, known: list[tuple[float, int]]) -> list
         why.append("弱い辺")
     if picked.margin < 0.5:
         why.append("次点と近い")
-    if not known or min(abs(longer(final.aspect) / g - 1) for g, _ in known) > NEAR:
+    alone = not known or min(abs(longer(final.aspect) / g - 1) for g, _ in known) > NEAR
+    # 1本に1コマだけのサイズ。比べる相手の代わりに、フィルムの幅と合い、四辺が強く、次点と離れていることを求める
+    backed = n["fill"] and n["misfit"] == 0 and min(n["edges"]) >= 0.5 and picked.margin >= 1.0 and sum(n["beyond"]) < 1.0
+    if alone and not backed:
         why.append("縦横比")
     if sum(n["beyond"]) > 1.5:
         why.append("角の先に縁")
     if n["split"] > 0.75:
         why.append("2コマかもしれない")
+    if n["misfit"] > 0.5:
+        why.append("フィルムの幅と合わない")
+    if n["cut"] or final.notes["cut"]:
+        why.append("切り口かもしれない")
     if n["uneven"] > 0.25:
         why.append("外の明るさが辺で違う")
     if abs(final.skew) > 2:

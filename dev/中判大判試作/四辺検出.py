@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import cache
 
 import cv2
 import numpy as np
@@ -142,20 +143,29 @@ def _look(img: np.ndarray, H: np.ndarray, u: np.ndarray, v: np.ndarray, border: 
 # ---------------------------------------------------------------- 周りの明るさ
 
 
-OUT = np.array([0.35, 0.5, 0.65, 0.8])  # 縁の外の、素抜けになるはずの範囲
-DARK = np.log(C.GRAY_MIN)
+OUT = np.array([0.25, 0.35, 0.45, 0.55])  # 縁の外の、素抜けになるはずの範囲。黒い枠が近いと、広くはとれない
+BLACK = 12  # 対数をとる前の下限(8bit)。黒い枠の中のノイズを、縁と間違えない高さ
+DARK = np.log(BLACK)
 
 
 PAST = 0.5  # 角の先に縁が続くときの、1つ当たりの減点
+PAST_AT = (0.3, 1.0)  # 調べる範囲。角からの距離。反って弓なりになった辺は、角のすぐ先までは続いて見える
+
+
+@cache
+def _parabola(n: int) -> np.ndarray:
+    s = np.linspace(-1, 1, n)
+    return np.stack([np.ones_like(s), s, s * s], 1)
 
 
 def _uneven_along(b: np.ndarray) -> float:
     """辺に沿った明るさから、照明のなだらかな変化を除いて、外れた所の割合"""
-    s = np.linspace(-1, 1, len(b))
-    A = np.stack([np.ones_like(s), s, s * s], 1)
-    w = np.ones_like(s)
+    A = _parabola(len(b))
+    b = b.astype(float)
+    w = np.ones(len(b))
     for _ in range(5):
-        r = b - A @ np.linalg.lstsq(A * w[:, None], b * w, rcond=None)[0]
+        Aw = A.T * (w * w)
+        r = b - A @ np.linalg.solve(Aw @ A + 1e-9 * np.eye(3), Aw @ b)
         w = 1 / (1 + (r / 0.03) ** 2)
     return float(np.mean(np.abs(r) > 0.05))
 
@@ -198,7 +208,7 @@ def surroundings(x: np.ndarray, quad: np.ndarray, aspect: float) -> dict:
     level, rough = {}, {}
     for k, at in lines.items():
         b = np.stack([_look(x, H, *at(o), DARK) for o in OUT])
-        b = np.median(b, 0).ravel()
+        b = np.sort(b, 0)[-2:].mean(0).ravel()  # 印字や、近くまで来ている黒い枠は暗いので、明るい方の2つで見る
         level[k] = float(np.median(b))
         rough[k] = _uneven_along(b)
     u, v = np.meshgrid((np.arange(60) + 0.5) / 60, (np.arange(60) + 0.5) / 60)
@@ -209,15 +219,127 @@ def surroundings(x: np.ndarray, quad: np.ndarray, aspect: float) -> dict:
     over = float(np.mean(inside > base + 0.12))  # 照明は中央が明るいので、余裕をとる
     levels = np.array([level[k] for k in SIDES])
     # 角の先。本当の角なら、辺を延ばした先は両側とも素抜けで段差がない。像の中の線を拾っていると、縁がまだ続く
-    e = np.linspace(0.2, 1.0, 6)
+    e = np.linspace(*PAST_AT, 6)
     beyond = []
     for k in SIDES:
         long, at, sign = (h, 0.0 if k == "L" else w, -1 if k == "L" else 1) if k in "LR" else (w, 0.0 if k == "T" else h, -1 if k == "T" else 1)
         for a in (-e, long + e):
             io = [np.mean([_look(x, H, *((np.full_like(a, at + sign * d), a) if k in "LR" else (a, np.full_like(a, at + sign * d))), DARK)
                            for d in dd], 0) for dd in ((0.2, 0.35), (-0.2, -0.35))]
-            beyond.append(float(np.clip((io[0] - io[1]).mean() / C.STEP_TAU, 0, 1)))
+            beyond.append(float(np.clip((io[0] - io[1]) / C.STEP_TAU, 0, 1).mean()))
     return dict(split=split_at(x, H, w, h, float(np.median(list(level.values())))), beyond=beyond, level=level, rough=rough, over=over, uneven=float(levels.max() - levels.min()), dark=float(np.mean(base - inside)))
+
+
+# ---------------------------------------------------------------- フィルムの切り口
+
+
+CUT = 1.2  # 切り口に合わせた辺の、1つ当たりの減点
+CUT_IN = (0.5, 12.0)  # 切り口からコマの縁までの距離
+CUT_CLEAR = 0.35  # 切り口そのものの段差を、内側の縁と数えないように空ける幅
+CUT_LIGHT = (0.12, 1.2)  # 外の光と素抜けの明るさの差。代用画像では0.18〜1.14
+CUT_ROUGH = 0.2  # 帯のむらの上限
+CUT_SAME = 0.12  # 素抜けどうしとみなす明るさの差
+
+
+def _inside(x: np.ndarray, H: np.ndarray, w: float, h: float, k: str) -> dict:
+    """辺のすぐ内側に、一様な帯をはさんで、もう1本の縁があるか。
+
+    強さ score、距離 d、帯の明るさ band、帯のむら rough、辺の外の明るさ out。すぐ内側が一様な素抜けに見えなければ out だけ
+    """
+    S = 16
+    long, wide = (h, w) if k in "LR" else (w, h)
+    at, sign = (0.0, 1) if k in "LT" else (wide, -1)
+    a = (np.arange(48) + 0.5) / 48 * (long - 1.6) + 0.8
+    d = np.arange(-1.2, CUT_IN[1] + 0.6, 1 / S)  # 辺から内側へ
+    A, D = np.meshgrid(a, d, indexing="ij")
+    X = at + sign * D
+    p = _look(x, H, *((X, A) if k in "LR" else (A, X)), DARK)
+    out = float(np.median(np.sort(p[:, (d < -0.2) & (d > -0.6)], 1)[:, -2:]))
+    near = p[:, (d > 0.15) & (d < 0.45)].max(1)
+    if not CUT_LIGHT[0] < out - np.median(near) < CUT_LIGHT[1] or _uneven_along(near) >= CUT_ROUGH:
+        return dict(out=out)
+    vote = cv2.dilate(_vote(-_step(p, 3, 1)).astype(np.float32), np.ones((1, 3), np.uint8))
+    t = np.linspace(-1, 1, len(a))
+    j = np.flatnonzero((d >= CUT_IN[0]) & (d <= min(CUT_IN[1], 0.45 * wide)))
+    q = np.arange(-0.4, 0.41, 0.1)
+    shift = np.round((q[:, None, None] * t + q[None, :, None] * (1 - t * t)) * S).astype(int)  # (傾き, 弓, 束)
+    vote[:, d < CUT_CLEAR] = 0
+    m = vote[np.arange(len(a))[:, None], np.clip(shift[..., None] + j, 0, p.shape[1] - 1)].mean(2).reshape(-1, len(j)).max(0)
+    i = int(np.argmax(m >= min(0.9 * m.max(), 0.9)))  # 同じくらい強ければ、外側のもの
+    i += int(np.argmax(m[i:i + 5]))
+    band = p[:, (d > 0.15) & (d < max(d[j[i]] - 0.15, 0.45))]
+    band = np.sort(band, 1)[:, -max(band.shape[1] // 4, 1):].mean(1)  # 縁の印字は素抜けより暗い。明るい方だけで見る
+    return dict(score=float(m[i]), d=float(d[j[i]]), band=float(np.median(band)), rough=_uneven_along(band), out=out)
+
+
+def cuts(x: np.ndarray, quad: np.ndarray, aspect: float) -> dict[str, float]:
+    """コマの縁でなくフィルムの切り口に合わせている辺と、そこから内側の縁までの距離。距離が分からなければ 0。
+
+    外の光 → 素抜けの帯 → 像 と、明るさの段が2つある辺を挙げる。帯が本当に素抜けかは、ほかの辺の外と同じ明るさかで確かめる。
+    空や雪が縁に沿って一様に写っているだけなら、素抜けより暗いので合わない
+    """
+    w, h = _size(aspect)
+    H = _homography(quad, w, h)
+    s = {k: _inside(x, H, w, h, k) for k in SIDES}
+    two = [k for k in SIDES if "band" in s[k] and CUT_LIGHT[0] < s[k]["out"] - s[k]["band"] < CUT_LIGHT[1]
+           and s[k]["rough"] < CUT_ROUGH and s[k]["score"] > 0.4]
+
+    def same(k, level):
+        return abs(s[k]["band"] - level) < CUT_SAME
+
+    sure = {k: s[k]["d"] for k in two if any(same(k, s[j]["out"]) for j in SIDES if j not in two)
+            or (len(two) >= 3 and sum(same(k, s[j]["band"]) for j in two if j != k) >= 2)}
+    if sure:  # 素抜けの明るさが分かったので、それより明るい外は光。内側の縁を見つけられなかった辺も切り口
+        base, light = np.median([s[k]["band"] for k in sure]), min(s[k]["out"] for k in sure)
+        for k in SIDES:
+            if k not in sure and s[k]["out"] - base > CUT_LIGHT[0] and s[k]["out"] > light - 0.1:
+                sure[k] = 0.0
+    return sure
+
+
+def inset(quad: np.ndarray, aspect: float, by: dict[str, float]) -> np.ndarray:
+    """辺を内側へ動かした四角形"""
+    w, h = _size(aspect)
+    l, r, t, b = by.get("L", 0.0), w - by.get("R", 0.0), by.get("T", 0.0), h - by.get("B", 0.0)
+    return cv2.perspectiveTransform(np.array([[[l, t], [r, t], [r, b], [l, b]]], float), _homography(quad, w, h))[0]
+
+
+# ---------------------------------------------------------------- フィルムの幅
+
+
+STRIP, SHEET = "strip", "sheet"  # ブローニー、4x5。None なら、フィルムの幅を使わない
+FILL = {STRIP: 0.91, SHEET: 0.94}  # 画面の幅 / フィルムの幅。56 / 61.5、120 / 127 と 95 / 102。規格書で確かめていない目安
+FILL_TOL = (0.04, 0.05)  # これを超えたら減点を始める差と、そこから満点の減点までの幅
+FILL_COST = 1.5
+
+
+def film_fill(x: np.ndarray, quad: np.ndarray, aspect: float, level: dict[str, float]) -> dict[str, float]:
+    """向かい合う辺のどちらの外にもフィルムの端(素抜け → 外の光)が見えるとき、四角形の幅がフィルムの幅に占める割合"""
+    w, h = _size(aspect)
+    H = _homography(quad, w, h)
+    s = (np.arange(24) + 0.5) / 24
+    o = np.arange(0.3, 10, 1 / 8)
+    out = {}
+    base = max(level.values()) if max(level.values()) - min(level.values()) < CUT_LIGHT[0] else float(np.median(list(level.values())))
+    for name, wide, long in (("LR", w, h), ("TB", h, w)):
+        gaps = []
+        for k, at in zip(name, (-o, wide + o)):
+            A, O = np.meshgrid(s * long, at, indexing="ij")
+            m = np.median(_look(x, H, *((O, A) if name == "LR" else (A, O)), DARK), 0)
+            on = m > base + CUT_LIGHT[0]
+            on = np.flatnonzero(on[:-2] & on[1:-1] & on[2:])
+            gaps.append(float(o[on[0]]) if len(on) else None)
+        if None not in gaps:
+            out[name] = wide / (wide + sum(gaps))
+    return out
+
+
+def misfit(fill: dict[str, float], film: str | None) -> float:
+    """フィルムの幅と合わない度合い。0〜1。端が見えていなければ 0"""
+    if film is None or not fill:
+        return 0.0
+    off = [np.clip((abs(r - FILL[film]) - FILL_TOL[0]) / FILL_TOL[1], 0, 1) for r in fill.values()]
+    return float(max(off) if film == SHEET else min(off))  # 切り離したブローニーの長手方向は、いくつでもよい
 
 
 # ---------------------------------------------------------------- 組み合わせ
@@ -272,13 +394,13 @@ def candidates(x: np.ndarray, f: float, top: int = 400):
 def rate(s: dict) -> float:
     """周りの明るさによる減点"""
     rough = np.array(list(s["rough"].values()))
-    return -2.0 * np.clip((s["split"] - 0.7) / 0.25, 0, 1) - PAST * sum(s["beyond"]) - 0.75 * rough.sum() - 5.0 * min(s["over"], 0.3) - 4.0 * min(max(s["uneven"] - 0.08, 0), 0.25)
+    return -2.0 * np.clip((s["split"] - 0.7) / 0.25, 0, 1) - PAST * sum(s["beyond"]) - 0.75 * rough.sum() - 5.0 * min(s["over"], 0.3) - 4.0 * min(max(s["uneven"] - 0.08, 0), 0.25) - CUT * len(s["cut"]) - FILL_COST * s["misfit"]
 
 
 # ---------------------------------------------------------------- 精密化
 
 
-LN = np.log(np.maximum(np.arange(256, dtype=np.float32), C.GRAY_MIN))
+LN = np.log(np.maximum(np.arange(256, dtype=np.float32), BLACK))
 
 
 def _fit_rough(step, at, t, reach, tilt, bow, S):
@@ -293,17 +415,33 @@ def _fit_rough(step, at, t, reach, tilt, bow, S):
     return float(offsets[i]), float(tilts[j]), float(bows[k]), float(score[k, j, i])
 
 
+def _solid_step(x: np.ndarray, window: int, sign: int) -> np.ndarray:
+    """縁の外が内より明るい量。sign は外の向き。内側ですぐ外の明るさに戻る、細い傷のような線は小さくする"""
+    step = sign * _step(x, window, 0)
+    n = 2 * window  # 内側の、すぐ隣の先
+    c = np.cumsum(np.insert(x, 0, 0, axis=1), axis=1)
+    i = np.arange(window + n, x.shape[1] - window - n)
+    if sign > 0:
+        out, deep = (c[:, i + window] - c[:, i]) / window, (c[:, i - window] - c[:, i - window - n]) / n
+    else:
+        out, deep = (c[:, i] - c[:, i - window]) / window, (c[:, i + window + n] - c[:, i + window]) / n
+    step[:, i] = np.minimum(step[:, i], np.maximum(out - deep, 0))
+    return step
+
+
 FINE = ((0.3, 0.2, 0.45), (0.2, 0.15, 0.45))  # 四辺を探す範囲(前後、傾き、弓)。広いと、選んだ辺のすぐ外の傷や切り口へ飛ぶ
 ROUGH = ((0.8, 0.5, 0.5), (0.4, 0.2, 0.5))
 CLOSE = ((0.4, 0.3, 0.5), (0.25, 0.2, 0.5))  # 縦横比から予測した四角形の周りだけを探すとき
 
+INNER = ((0.2, 0.3, 0.4), (0.15, 0.2, 0.4))  # 切り口の内側の縁に合わせ直すとき。広いと、切り口へ戻る
 
-def refine(img: np.ndarray, quad: np.ndarray, f: float, rough: bool = False, close: bool = False):
+
+def refine(img: np.ndarray, quad: np.ndarray, f: float, rough: bool = False, reach=FINE):
     """仮の四角形で展開 → 四辺を測る → 四隅を作り直す。img は8bit、rough では縮小画像の対数"""
     S, pad = (16, 2.0) if rough else (C.STRIP_PPM, 2.0)
     window = 3 if rough else round(C.REFINE_WINDOW * S)
     size = img.shape[::-1]
-    for reach, tilt, bow in (CLOSE if close else ROUGH if rough else FINE):
+    for near, tilt, bow in reach:
         aspect = float(shape_of(quad, f, size)[0])
         w, h = _size(aspect)
         H = _homography(quad, w, h)
@@ -320,9 +458,9 @@ def refine(img: np.ndarray, quad: np.ndarray, f: float, rough: bool = False, clo
             x = np.ascontiguousarray(z[a:a + m * n]).reshape(m, n, -1).mean(1)
             t = ((a + (np.arange(m) + 0.5) * n) / S - pad) / long * 2 - 1
             sign, start = (-1, 0.0) if k in "LT" else (1, width)
-            step = sign * _step(x, window, 0)
-            d, g, q, score = (_fit_rough(step, start + pad, t, reach, tilt, bow, S) if rough
-                              else _fit_curve(step, start + pad, t, reach, tilt, bow))
+            step = _solid_step(x, window, sign)
+            d, g, q, score = (_fit_rough(step, start + pad, t, near, tilt, bow, S) if rough
+                              else _fit_curve(step, start + pad, t, near, tilt, bow))
             out[k] = (start + d, g, q, score)
         L, R, T, B = (out[k] for k in SIDES)
 
@@ -369,18 +507,34 @@ def to_ln(small: np.ndarray) -> np.ndarray:
     return LN[small]
 
 
-def measure(x: np.ndarray, quad: np.ndarray, f: float, close: bool = False) -> Found | None:
+def measure(x: np.ndarray, quad: np.ndarray, f: float, film: str | None = None, reach=ROUGH) -> Found | None:
     """縮小画像の上で、四角形を大まかに精密化して得点を付ける"""
-    quad, curves, points, asp, sk = refine(x, quad, f, rough=True, close=close)
+    quad, curves, points, asp, sk = refine(x, quad, f, rough=True, reach=reach)
     if not (np.isfinite(quad).all() and np.isfinite(asp) and max(asp, 1 / asp) < 2.6 and abs(sk) < 5):
         return None
     s = surroundings(x, quad, asp)
+    s["cut"] = cuts(x, quad, asp)
+    s["fill"] = film_fill(x, quad, asp, s["level"]) if film else {}
+    s["misfit"] = misfit(s["fill"], film)
     s["edges"] = [curves[e][1] for e in SIDES]
     s["score"] = float(sum(s["edges"]))
-    return Found(quad, curves, points, asp, sk, s["score"] + rate(s) - 0.15 * max(abs(sk) - 1, 0), np.nan, s)
+    total = s["score"] + rate(s) - 0.15 * max(abs(sk) - 1, 0) - OFF_CENTER * off_center(quad, x.shape[::-1])
+    return Found(quad, curves, points, asp, sk, total, np.nan, s)
 
 
-def first(small: np.ndarray, f: float) -> list[Found]:
+def inward(x: np.ndarray, found: list[Found], f: float, film: str | None) -> list[Found]:
+    """切り口に合わせた四角形には、内側の縁に合わせ直したものを足す"""
+    out = list(found)
+    todo = [a for a in found if any(a.notes["cut"].values())]
+    for _ in range(2):  # 直した結果、別の辺の切り口が分かることがある
+        more = [measure(x, inset(a.quad, a.aspect, a.notes["cut"]), f, film, INNER) for a in todo]
+        more = [a for a in more if a is not None]
+        out += more
+        todo = [a for a in more if any(a.notes["cut"].values())]
+    return out
+
+
+def first(small: np.ndarray, f: float, film: str | None = None) -> list[Found]:
     """第1段。1枚だけで見た候補を、得点の順に。座標と f は縮小画像のもの"""
     x = to_ln(small)
     r = LINE_PX / max(x.shape)
@@ -388,22 +542,47 @@ def first(small: np.ndarray, f: float) -> list[Found]:
     if c is None:
         return []
     quads = (c[0] + 0.5) / r - 0.5
-    found = [measure(x, quads[i], f) for i in distinct(quads, 0.02 * min(x.shape), TRY)]
-    return ranked([a for a in found if a is not None], min(x.shape))
+    found = [measure(x, quads[i], f, film) for i in distinct(quads, 0.02 * min(x.shape), TRY)]
+    return ranked(inward(x, [a for a in found if a is not None], f, film), min(x.shape))
+
+
+APART = 0.15  # 小さい方の面積に対する重なりがこれ未満なら、別のコマとみなす
+OFF_CENTER = 4.0  # 写真の中央を含まない四角形の減点
+
+
+def off_center(quad: np.ndarray, size) -> float:
+    """写真の中央が、四角形の外にどれだけ出ているか。0〜1。辺の長さの0.3倍で1"""
+    u, v = cv2.perspectiveTransform(np.array([[[(size[0] - 1) / 2, (size[1] - 1) / 2]]], float), np.linalg.inv(_homography(quad, 1, 1)))[0, 0]
+    return float(np.clip((max(abs(u - 0.5), abs(v - 0.5)) - 0.5) / 0.3, 0, 1))
+
+
+def apart(a: np.ndarray, b: np.ndarray) -> bool:
+    a, b = a.astype(np.float32), b.astype(np.float32)
+    return cv2.intersectConvexConvex(a, b)[0] < APART * min(cv2.contourArea(a), cv2.contourArea(b))
 
 
 def ranked(found: list[Found], short: int) -> list[Found]:
-    """得点の順に並べ、同じ四角形は1つにし、次点との差を付ける"""
+    """得点の順に並べ、同じ四角形は1つにし、次点との差を付ける。隣のコマは次点に数えない"""
     found = sorted(found, key=lambda a: -a.total)
     kept = distinct(np.array([a.quad for a in found]).reshape(-1, 4, 2), 0.012 * short, 40)
     found = [found[i] for i in kept]
     if found:
-        far = [a.total for a in found[1:] if np.abs(a.quad - found[0].quad).max() > 0.02 * short]
+        far = [a.total for a in found[1:] if np.abs(a.quad - found[0].quad).max() > 0.02 * short and not apart(a.quad, found[0].quad)]
         found[0].margin = found[0].total - max(far) if far else 9.0
     return found
 
 
 def finish(gray: np.ndarray, a: Found, k: float, f: float) -> Found:
-    """決めた四角形を、元の解像度で精密化する。f は元の写真のもの"""
-    a.quad, a.curves, a.points, a.aspect, a.skew = refine(gray, (a.quad + 0.5) / k - 0.5, f)
+    """決めた四角形を、元の解像度で精密化する。f は元の写真のもの。
+
+    位置が正確になると、切り口に合わせていたと分かることがある。そのときは内側の縁に合わせ直す
+    """
+    x = to_ln(shrink(gray)[0])
+    quad, reach = (a.quad + 0.5) / k - 0.5, FINE
+    for _ in range(3):
+        a.quad, a.curves, a.points, a.aspect, a.skew = refine(gray, quad, f, reach=reach)
+        a.notes = dict(a.notes, cut=cuts(x, (a.quad + 0.5) * k - 0.5, a.aspect))
+        if not any(a.notes["cut"].values()):
+            break
+        quad, reach = inset(a.quad, a.aspect, a.notes["cut"]), INNER
     return a
