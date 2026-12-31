@@ -38,17 +38,19 @@ def human() -> dict:
     return out
 
 
-def errors(row, found) -> dict[str, float]:
-    """正解の辺ごとの差 [mm]。外側が正。人の正解がある辺はその1点で、なければ穴による枠の、辺の中央の平均で測る"""
+def errors(row, found) -> tuple[dict[str, float], float]:
+    """(正解の辺ごとの差 [mm]。外側が正。, 穴による枠との、辺の端までの最大の差)。
+
+    辺ごとの差は、人の正解があればその1点で、なければ穴による枠の、辺の中央の平均で測る。平均では、辺が傾いた誤りが
+    打ち消し合うので、端までの差も出す。穴による判定がHIGHでなければ nan
+    """
     from filmscan135.imaging.lattice import px_to_film
     if found is None or found.quad is None:
-        return {}
+        return {}, 99.0
     box, m = row["box"], row["map"]
-    mu, mv = box.center, (box.top.mid + box.bottom.mid) / 2
-    if row["human"]:  # 穴による枠が外れているコマがあるので、中心は人の正解から決める
+    if row["human"]:
         mid = {k: px_to_film(m, [p])[0] for k, p in row["human"].items()}
-        mu, mv = np.mean([p[0] for p in mid.values()]), np.mean([p[1] for p in mid.values()])
-    out = {}
+    out, whole = {}, 0.0
     lines = {k: px_to_film(m, p) for k, p in found.points.items()}
     for k, p in lines.items():  # 見つけた辺が、フィルム座標のどの向きか
         d = p[10] - np.mean([q[10] for q in lines.values()], 0)
@@ -56,15 +58,17 @@ def errors(row, found) -> dict[str, float]:
         ax, sign = (0 if name in "LR" else 1), (1 if name in "RB" else -1)
         order = np.argsort(p[:, 1 - ax])
         at = lambda z: np.interp(z, p[order, 1 - ax], p[order, ax])
+        e = dict(L=box.left, R=box.right, T=box.top, B=box.bottom)[name]
+        c, h = ((box.top.mid + box.bottom.mid) / 2, (box.bottom.mid - box.top.mid) / 2) if ax == 0 else (box.center, box.width / 2)
         if row["human"]:
             t = mid[name]
             out[name] = float(sign * (at(t[1 - ax]) - t[ax]))
         else:
-            e = dict(L=box.left, R=box.right, T=box.top, B=box.bottom)[name]
-            c, h = (mv, (box.bottom.mid - box.top.mid) / 2) if ax == 0 else (mu, box.width / 2)
             z = c + h * np.linspace(-0.5, 0.5, 11)
             out[name] = float(sign * np.mean(at(z) - e.at((z - c) / h)))
-    return out
+        z = c + h * np.linspace(-0.92, 0.92, 41)
+        whole = max(whole, float(np.abs(at(z) - e.at((z - c) / h)).max()))
+    return out, whole if row["confidence"] == "high" else np.nan
 
 
 def with_truth(rows) -> list[dict]:
@@ -115,7 +119,7 @@ def _second(row, small, k, found, known):
 def _finish(folder, row, kind, k, best):
     from 四辺検出 import finish
     best = finish(load(folder, row["path"].stem, kind), best, k, focal(row["size"]))
-    return best, errors(row, best)
+    return best, *errors(row, best)
 
 
 def run(ex, fn, jobs):
@@ -156,13 +160,15 @@ def report(rows, done, title, why=None):
         if why:
             auto = np.array([not w for _, _, w in s])
             line += f" | 自動 {auto.sum()}({auto.mean():.0%}) うち誤り {(auto & (worst > .3)).sum()}"
+            ends = np.array([d[2] for _, d, _ in s])[auto]
+            line += f" 端まで測ると最大 {np.nanmax(ends, initial=0):.2f}、0.3超 {(ends > .3).sum()}/{np.isfinite(ends).sum()}"
         print(line)
         if why:
             for (r, d, w), e in zip(s, worst):
-                if e > 0.3:
+                if e > 0.3 or not w and d[2] > 0.3:
                     f = d[0]
                     print("     " + ("★自動 " if not w else ""), r["folder"], r["path"].stem[4:], r["confidence"][:4], " ".join(f"{k}{v:+.2f}" for k, v in sorted(d[1].items())),
-                          f"| 差{f.margin:.2f} 比{f.aspect:.3f} 直角{f.skew:+.1f} {'・'.join(w)}" if f else "なし")
+                          f"端まで{d[2]:.2f} | 差{f.margin:.2f} 比{f.aspect:.3f} 直角{f.skew:+.1f} {'・'.join(w)}" if f else "なし")
 
 
 def snapped(rows, done, cut: float) -> str:
@@ -190,11 +196,11 @@ def main(folder: Path, kind: str, only: list[str]) -> None:
         picks = [(f[2], s) for f, s in zip(firsts, seconds)]
         jobs = [(folder, r, kind, f[1], c[0]) for r, f, p in zip(rows, firsts, picks) for c in p if c]
         ends = iter(run(ex, _finish, jobs))
-        done = [[next(ends) if c else (None, {}) for c in p] for p in picks]
+        done = [[next(ends) if c else (None, {}, 99.0) for c in p] for p in picks]
         print(f"== {kind}  秒 {t1:.0f}+{t2:.0f}+{time.perf_counter() - t - t1 - t2:.0f}  組", {n: [(round(a, 3), c) for a, c in g] for n, g in known.items()})
     report(rows, [d[0] for d in done], "1枚だけ")
     from フォルダ import is_auto
-    why = [is_auto(d[1][0], p[1][0], known[r["folder"]]) if p[1] else ["なし"] for r, d, p in zip(rows, done, picks)]
+    why = [is_auto(d[1][0], p[1][0], known[r["folder"]], r["size"]) if p[1] else ["なし"] for r, d, p in zip(rows, done, picks)]
     report(rows, [d[1] for d in done], "フォルダ", why)
     if kind in CUTS:
         print(snapped(rows, [d[1] for d in done], CUTS[kind]))

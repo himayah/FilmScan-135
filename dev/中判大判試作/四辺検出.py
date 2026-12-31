@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache
 
 import cv2
@@ -334,6 +334,23 @@ def film_fill(x: np.ndarray, quad: np.ndarray, aspect: float, level: dict[str, f
     return out
 
 
+def unbounded(x: np.ndarray, quad: np.ndarray, aspect: float, level: dict[str, float]) -> str:
+    """すぐ外に、フィルムの端(その先の光)も黒い枠も見えない辺。
+
+    4x5のコマの外には、どの辺にもどちらかがある。見えなければ、像でなくフィルムの外形に合わせている。
+    外形と像は縦横比が1.4%しか違わず、比では分からない
+    """
+    w, h = _size(aspect)
+    H = _homography(quad, w, h)
+    a, o = np.meshgrid((np.arange(24) + 0.5) / 24, np.arange(0.3, 2.5, 1 / 8), indexing="ij")
+    out = ""
+    for k, u, v in (("L", -o, a * h), ("R", w + o, a * h), ("T", a * w, -o), ("B", a * w, h + o)):
+        m = np.median(_look(x, H, u, v, DARK), 0) - level[k]
+        if m.max() < CUT_LIGHT[0] and m.min() > -0.5:
+            out += k
+    return out
+
+
 def misfit(fill: dict[str, float], film: str | None) -> float:
     """フィルムの幅と合わない度合い。0〜1。端が見えていなければ 0"""
     if film is None or not fill:
@@ -516,6 +533,7 @@ def measure(x: np.ndarray, quad: np.ndarray, f: float, film: str | None = None, 
     s["cut"] = cuts(x, quad, asp)
     s["fill"] = film_fill(x, quad, asp, s["level"]) if film else {}
     s["misfit"] = misfit(s["fill"], film)
+    s["unbounded"] = unbounded(x, quad, asp, s["level"]) if film == SHEET else ""
     s["edges"] = [curves[e][1] for e in SIDES]
     s["score"] = float(sum(s["edges"]))
     total = s["score"] + rate(s) - 0.15 * max(abs(sk) - 1, 0) - OFF_CENTER * off_center(quad, x.shape[::-1])
@@ -573,11 +591,11 @@ def ranked(found: list[Found], short: int) -> list[Found]:
 
 
 def finish(gray: np.ndarray, a: Found, k: float, f: float) -> Found:
-    """決めた四角形を、元の解像度で精密化する。f は元の写真のもの。
+    """決めた四角形を、元の解像度で精密化したものを返す(a は変えない)。f は元の写真のもの。
 
     位置が正確になると、切り口に合わせていたと分かることがある。そのときは内側の縁に合わせ直す
     """
-    x = to_ln(shrink(gray)[0])
+    x, a = to_ln(shrink(gray)[0]), replace(a)
     quad, reach = (a.quad + 0.5) / k - 0.5, FINE
     for _ in range(3):
         a.quad, a.curves, a.points, a.aspect, a.skew = refine(gray, quad, f, reach=reach)

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import copy
 
+import cv2
 import numpy as np
 
-from 四辺検出 import CLOSE, Found, measure, ranked, shape_of, to_ln
+from 四辺検出 import CLOSE, Found, _homography, _size, measure, off_center, ranked, shape_of, to_ln
 
 NEAR = 0.012  # 縦横比が組と合うとみなす幅。復元の誤差は95%点で0.8%
 BONUS = 1.0
+BENT = 0.3  # 向かい合う辺の弓の、反りの形からの外れの上限
 BASIS = (2.2, 0.35, 0.3)  # 組を作るのに使うコマの、得点 / 次点との差 / 最も弱い辺
 
 
@@ -95,16 +97,31 @@ def second(small: np.ndarray, found: list[Found], f: float, known: list[tuple[fl
     return ranked(pool, min(size))
 
 
-def is_auto(final: Found, picked: Found, known: list[tuple[float, int]]) -> list[str]:
-    """自動で通してよいか。空ならよい。picked は縮小画像で選んだときの結果"""
+def bent(a: Found, size) -> float:
+    """向かい合う辺の弓が、フィルムの反りの形からどれだけ外れているか。
+
+    反りによる弓は、写真の中心からの向きつきの距離にほぼ比例する。中心をはさむ2辺なら逆向き、コマが中心から外れていれば
+    同じ向きになる。1辺だけが弓なりなら、像の中の線に乗っている。弓の大きさそのものは見ない(135の実写では、正しい辺でも
+    探す範囲の端まで曲がる)
+    """
+    w, h = _size(a.aspect)
+    u, v = cv2.perspectiveTransform(np.array([[[(size[0] - 1) / 2, (size[1] - 1) / 2]]], float), np.linalg.inv(_homography(a.quad, w, h)))[0, 0]
+    b = {k: a.curves[k][0] for k in "LRTB"}
+    return float(max(abs(b[p] * y - b[q] * x) / np.hypot(x, y) for p, q, x, y in (("L", "R", -u, w - u), ("T", "B", -v, h - v))))
+
+
+def is_auto(final: Found, picked: Found, known: list[tuple[float, int]], size) -> list[str]:
+    """自動で通してよいか。空ならよい。picked は縮小画像で選んだときの結果、size は元の写真の (幅, 高さ)"""
     n, why = picked.notes, []
     if min(final.curves[k][1] for k in "LRTB") < 0.30:
         why.append("弱い辺")
     if picked.margin < 0.5:
         why.append("次点と近い")
     alone = not known or min(abs(longer(final.aspect) / g - 1) for g, _ in known) > NEAR
-    # 1本に1コマだけのサイズ。比べる相手の代わりに、フィルムの幅と合い、四辺が強く、次点と離れていることを求める
-    backed = n["fill"] and n["misfit"] == 0 and min(n["edges"]) >= 0.5 and picked.margin >= 1.0 and sum(n["beyond"]) < 1.0
+    # 1本に1コマだけのサイズ。比べる相手の代わりに、フィルムの幅と合い、四辺が強く、次点と離れていることを求める。
+    # 裏付けは picked のものなので、仕上げで形が変わっていれば使えない。2コマ分でもフィルムの幅とは合うので、そこは厳しく見る
+    same = abs(longer(final.aspect) / longer(picked.aspect) - 1) < NEAR
+    backed = same and n["split"] < 0.5 and n["fill"] and n["misfit"] == 0 and min(n["edges"]) >= 0.5 and picked.margin >= 1.0 and sum(n["beyond"]) < 1.0
     if alone and not backed:
         why.append("縦横比")
     if sum(n["beyond"]) > 1.5:
@@ -113,10 +130,16 @@ def is_auto(final: Found, picked: Found, known: list[tuple[float, int]]) -> list
         why.append("2コマかもしれない")
     if n["misfit"] > 0.5:
         why.append("フィルムの幅と合わない")
+    if n["unbounded"]:
+        why.append("フィルムの外形かもしれない")
     if n["cut"] or final.notes["cut"]:
         why.append("切り口かもしれない")
     if n["uneven"] > 0.25:
         why.append("外の明るさが辺で違う")
+    if bent(final, size) > BENT:
+        why.append("弓なりがそろわない")
+    if off_center(final.quad, size) > 0:
+        why.append("写真の中央を含まない")
     if abs(final.skew) > 2:
         why.append("直角でない")
     return why

@@ -43,11 +43,11 @@ def _rest(folder, stem, size, small, k, found, known, frames):
     from 四辺検出 import finish
     c = second(small, found, focal(size) * k, known)
     if not c:
-        return None, {}, ["なし"], ""
+        return None, {}, 99.0, ["なし"], ""
     best = finish(load(folder, stem, "light"), c[0], k, focal(size))
     each = [errors(dict(f, human=f.get("human")), best) for f in frames]
-    err = min(each, key=lambda e: max(map(abs, e.values()), default=99) if len(e) == 4 else 99)
-    return best, err, is_auto(best, c[0], known), " ".join(f["confidence"][:4] for f in frames)
+    err, whole = min(each, key=lambda e: wrong((None, e[0])))
+    return best, err, whole, is_auto(best, c[0], known, size[:2]), " ".join(f["confidence"][:4] for f in frames)
 
 
 def main(folder: Path, mix: list[str]) -> None:
@@ -83,14 +83,15 @@ def main(folder: Path, mix: list[str]) -> None:
                 s = [(jobs[i], d) for i, d in zip(use, done) if names[i] == part and (part in ("fs008", "fs009") or jobs[i][6][0]["sure"] != "なし")]
                 if not s:
                     continue
-                w, auto = np.array([wrong((None, d[1])) for _, d in s]), np.array([not d[2] for _, d in s])
-                print(f"  {part} {len(s):3}枚 ≤0.3 {np.mean(w <= .3):.0%} ≤1 {np.mean(w <= 1):.0%} 中央値 {np.median(w):.3f} | 自動 {auto.sum()}({auto.mean():.0%}) うち誤り {(auto & (w > .3)).sum()}")
-                stop = [d[2] for (_, d), e in zip(s, w) if e <= 0.3 and d[2]]
+                w, auto = np.array([wrong((None, d[1])) for _, d in s]), np.array([not d[3] for _, d in s])
+                ends = np.array([d[2] for _, d in s])[auto]
+                print(f"  {part} {len(s):3}枚 ≤0.3 {np.mean(w <= .3):.0%} ≤1 {np.mean(w <= 1):.0%} 中央値 {np.median(w):.3f} | 自動 {auto.sum()}({auto.mean():.0%}) うち誤り {(auto & (w > .3)).sum()} 端まで測って0.3超 {(ends > .3).sum()}/{np.isfinite(ends).sum()}")
+                stop = [d[3] for (_, d), e in zip(s, w) if e <= 0.3 and d[3]]
                 print(f"     正しく切れて止まったもの {len(stop)}枚の理由:", "、".join(f"{k} {n}(これだけ {stop.count([k])})" for k, n in Counter(x for y in stop for x in y).most_common()))
                 for (j, d), e in zip(s, w):
-                    if e > 0.3 and (not d[2] or part in ("fs008", "fs009")):
-                        print("     " + ("★自動 " if not d[2] else ""), j[1][4:], d[3], " ".join(f"{k}{v:+.2f}" for k, v in sorted(d[1].items())),
-                              f"| 差{d[0].margin:.2f} 比{d[0].aspect:.3f} {'・'.join(d[2])}" if d[0] else "なし")
+                    if e > 0.3 and (not d[3] or part in ("fs008", "fs009")):
+                        print("     " + ("★自動 " if not d[3] else ""), j[1][4:], d[4], " ".join(f"{k}{v:+.2f}" for k, v in sorted(d[1].items())),
+                              f"| 差{d[0].margin:.2f} 比{d[0].aspect:.3f} {'・'.join(d[3])}" if d[0] else "なし")
 
 
 if __name__ == "__main__":

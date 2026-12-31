@@ -28,6 +28,7 @@ SIZE = (2016, 1512)  # 写真。実際の半分の画素数
 ACROSS = 56.0  # 画面の、フィルムの幅方向
 FILM = 61.5  # フィルムの幅
 LONG = {"645": 41.5, "66": 56.0, "67": 69.5, "68": 76.0, "69": 84.0, "612": 112.0}  # 画面の、長手方向
+ALONG = np.linspace(-0.95, 0.95, 39)  # 正解の辺の点。辺の中央が0、角が±1。角の丸みにはかけない
 SHEET, SHEET_FRAME = (127.0, 102.0), (120.0, 95.0)  # 4x5 の外形と像
 
 
@@ -42,6 +43,9 @@ class Roll:
     cut: bool = False  # コマごとに切り離す
     blank: tuple[int, ...] = ()  # 何も写っていない所にするコマ
     margin: tuple[float, float] = (1.25, 1.6)  # 写す範囲。コマの長い辺に対する比
+    shift: float = 0.05  # 狙いのコマの、写真の中央からのずれの上限。写す幅に対する比
+    focal: float = 1.0  # 実際の焦点距離 / 検出に渡す焦点距離
+    across: float = ACROSS  # 画面の、フィルムの幅方向
 
 
 MIX = ("67", "645", "66", "69", "645", "612", "66", "67", "68", "645", "69", "66")
@@ -60,6 +64,10 @@ ROLLS = {
     "重なり": Roll(("66",) * 8, gap=(-1.5, 2.0)),
     "4x5": Roll(("4x5",) * 10),
     "4x5枠": Roll(("4x5",) * 8, "mask"),
+    # 検出の前提と、わざと合わせない巻
+    "中央から外れる": Roll(("645", "66", "67", "645", "66", "67", "645", "66"), margin=(1.6, 1.9), shift=0.15),
+    "焦点距離違い": Roll(("645", "66", "67", "645", "66", "67", "645", "66"), focal=1.15),
+    "画面が狭い": Roll(("645", "66", "67", "645", "66", "67", "645", "66"), across=54.0),
 }
 
 
@@ -86,7 +94,7 @@ def picture(row) -> np.ndarray:
 class Camera:
     """真上の近くから、反ったフィルムを写す。フィルムの座標は mm で、狙いのコマの中心が原点"""
 
-    def __init__(self, rng, width: float, curl: float, across: float, turned: bool, focal: float):
+    def __init__(self, rng, width: float, curl: float, across: float, turned: bool, focal: float, shift: float):
         a = np.radians(rng.uniform(-4, 4) + (90 if turned else 0))
         tx, ty = np.radians(rng.uniform(-4, 4, 2))
         Rz = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
@@ -94,7 +102,7 @@ class Camera:
         Ry = np.array([[np.cos(ty), 0, np.sin(ty)], [0, 1, 0], [-np.sin(ty), 0, np.cos(ty)]])
         self.R, self.f = Rx @ Ry @ Rz, focal
         self.d = focal * width / SIZE[0]
-        self.shift = rng.uniform(-0.05, 0.05, 2) * width
+        self.shift = rng.uniform(-shift, shift, 2) * width
         self.curl, self.half, self.long = curl * rng.uniform(0.3, 1), across / 2, curl * rng.uniform(-0.5, 0.5)
 
     def px(self, uv: np.ndarray) -> np.ndarray:
@@ -127,13 +135,13 @@ def layout(name: str) -> list[dict]:
     for i, s in enumerate(roll.sizes):
         w = SHEET_FRAME[0] if s == "4x5" else LONG[s]
         gap = rng.uniform(*roll.gap)
-        frames.append(dict(size=s, w=w, h=SHEET_FRAME[1] if s == "4x5" else ACROSS, center=at + w / 2, pic=int(rng.integers(1 << 30)), blank=i in roll.blank, after=gap))
+        frames.append(dict(size=s, w=w, h=SHEET_FRAME[1] if s == "4x5" else roll.across, center=at + w / 2, pic=int(rng.integers(1 << 30)), blank=i in roll.blank, after=gap))
         at += w + gap
     return [dict(roll=name, i=i, frames=frames, seed=int(rng.integers(1 << 30))) for i, f in enumerate(frames) if not f["blank"]]
 
 
 def shoot(shot: dict, pictures: list[np.ndarray], focal: float):
-    """(写真, 写っているコマごとの 四隅と辺の中央 [px]。先頭が狙いのコマ)"""
+    """(写真, 写っているコマごとの 四隅と辺に沿った点 [px]。先頭が狙いのコマ)"""
     roll, rng = ROLLS[shot["roll"]], np.random.default_rng(shot["seed"])
     frames, me = shot["frames"], shot["frames"][shot["i"]]
     sheet = me["size"] == "4x5"
@@ -141,7 +149,7 @@ def shoot(shot: dict, pictures: list[np.ndarray], focal: float):
     turned = bool(rng.integers(2)) if fw / fh < 1.2 else False
     lengths = (fh, fw) if turned else (fw, fh)
     need = max(lengths[0], lengths[1] * SIZE[0] / SIZE[1])
-    cam = Camera(rng, need * rng.uniform(*roll.margin), roll.curl, SHEET[1] if sheet else FILM, turned, focal)
+    cam = Camera(rng, need * rng.uniform(*roll.margin), roll.curl, SHEET[1] if sheet else FILM, turned, focal * roll.focal, roll.shift)
     step = 8
     gx, gy = np.meshgrid(np.arange(0, SIZE[0] + step, step, float), np.arange(0, SIZE[1] + step, step, float))
     uv = cam.film(np.stack([gx, gy], -1)).astype(np.float32)
@@ -172,8 +180,8 @@ def shoot(shot: dict, pictures: list[np.ndarray], focal: float):
         dens = np.maximum(dens, x * roll.density * a) if roll.gap[0] < 0 else dens + x * roll.density * a  # 重なったコマは濃い方
         L, R = c - f["w"] / 2, c + f["w"] / 2
         seen.append((f is me, dict(corners=cam.px(np.array([[L, -f["h"] / 2], [R, -f["h"] / 2], [R, f["h"] / 2], [L, f["h"] / 2]])),
-                                   lines=[cam.px(np.array(p)) for p in ([[L, t * f["h"] / 2] for t in np.linspace(-.5, .5, 11)], [[R, t * f["h"] / 2] for t in np.linspace(-.5, .5, 11)],
-                                                                        [[c + t * f["w"] / 2, -f["h"] / 2] for t in np.linspace(-.5, .5, 11)], [[c + t * f["w"] / 2, f["h"] / 2] for t in np.linspace(-.5, .5, 11)])],
+                                   lines=[cam.px(np.array(p)) for p in ([[L, t * f["h"] / 2] for t in ALONG], [[R, t * f["h"] / 2] for t in ALONG],
+                                                                        [[c + t * f["w"] / 2, -f["h"] / 2] for t in ALONG], [[c + t * f["w"] / 2, f["h"] / 2] for t in ALONG])],
                                    mm=min(f["w"], f["h"]))))
     # フィルムの範囲と、縁の印字(濃い文字と矢印)
     if sheet:
@@ -223,22 +231,27 @@ def _make(job):
 # ---------------------------------------------------------------- 評価
 
 
-def off_by(found, frame) -> float:
-    """四辺のうち最も悪い辺の、中央付近のずれ。短辺を24とした値"""
+def off_by(found, frame) -> tuple[float, float]:
+    """四辺のうち最も悪い辺のずれ。(辺の中央の半分の平均, 端までの最大)。短辺を24とした値。
+
+    平均だけでは、辺が傾いた誤りが打ち消し合って見えない
+    """
     H = cv2.getPerspectiveTransform(frame["corners"].astype(np.float32), np.float32([[0, 0], [1, 0], [1, 1], [0, 1]]))
     c = frame["corners"]
     w, h = np.linalg.norm(c[1] - c[0]) + np.linalg.norm(c[2] - c[3]), np.linalg.norm(c[3] - c[0]) + np.linalg.norm(c[2] - c[1])
     scale = np.array([w, h]) / min(w, h) * 24
     to = lambda p: cv2.perspectiveTransform(np.asarray(p, float)[None], H)[0] * scale
-    worst, mine = 0.0, [to(p) for p in found.points.values()]
+    worst, mine = (0.0, 0.0), [to(p) for p in found.points.values()]
+    half = np.abs(ALONG) <= 0.501
     for i, line in enumerate(frame["lines"]):
         ax, t = (0 if i < 2 else 1), to(line)
         near = []
         for m in mine:
             if np.ptp(m[:, 1 - ax]) > np.ptp(m[:, ax]):
                 o = np.argsort(m[:, 1 - ax])
-                near.append(abs(np.mean(np.interp(t[:, 1 - ax], m[o, 1 - ax], m[o, ax]) - t[:, ax])))
-        worst = max(worst, min(near, default=99.0))
+                e = np.interp(t[:, 1 - ax], m[o, 1 - ax], m[o, ax]) - t[:, ax]
+                near.append((float(abs(e[half].mean())), float(np.abs(e).max())))
+        worst = tuple(map(max, worst, min(near, default=(99.0, 99.0))))
     return worst
 
 
@@ -265,11 +278,11 @@ def _choose(job):
     from 評価 import focal
     c = second(small, found, focal(SIZE) * k, known, film_of(row))
     if not c:
-        return None, 99.0, 99.0, ["なし"]
+        return None, 99.0, 99.0, 99.0, ["なし"]
     g = cv2.imdecode(np.fromfile(folder / f"{row['name']}.jpg", np.uint8), 0)
     best = finish(g, c[0], k, focal(SIZE))
     e = [off_by(best, f) for f in row["frames"]]
-    return best, e[0], min(e[1:], default=99.0), is_auto(best, c[0], known)
+    return best, *e[0], min((z[0] for z in e[1:]), default=99.0), is_auto(best, c[0], known, SIZE)
 
 
 def main(folder: Path, what: list[str]) -> None:
@@ -293,16 +306,16 @@ def main(folder: Path, what: list[str]) -> None:
         seen = list(ex.map(_see, [(out, r) for r in rows]))
         known = {n: groups([s[2] for r, s in zip(rows, seen) if r["roll"] == n]) for n in names}
         done = list(ex.map(_choose, [(out, r, s, known[r["roll"]]) for r, s in zip(rows, seen)]))
-    (out / "結果.pickle").write_bytes(pickle.dumps([dict(r, found=d[0], off=d[1], other=d[2], why=d[3]) for r, d in zip(rows, done)]))
+    (out / "結果.pickle").write_bytes(pickle.dumps([dict(r, found=d[0], off=d[1], whole=d[2], other=d[3], why=d[4]) for r, d in zip(rows, done)]))
     total = Counter()
     for n in names:
         s = [(r, d) for r, d in zip(rows, done) if r["roll"] == n]
-        good, auto, other = (np.array(z) for z in ([d[1] <= 0.3 for _, d in s], [not d[3] for _, d in s], [d[2] <= 0.3 for _, d in s]))
-        total.update(n=len(s), good=good.sum(), auto=auto.sum(), bad=(auto & ~good).sum())
+        good, auto, ends, other = (np.array(z) for z in ([d[1] <= 0.3 for _, d in s], [not d[4] for _, d in s], [d[2] > 0.3 for _, d in s], [d[3] <= 0.3 for _, d in s]))
+        total.update({"枚": len(s), "正しい": int(good.sum()), "端までも0.3以内": int((good & ~ends).sum()), "自動": int(auto.sum()), "自動の誤り": int((auto & ~good).sum()), "自動で端が0.3超": int((auto & good & ends).sum())})
         print(f"{n} {len(s)}枚 ≤0.3 {good.mean():.0%} 隣のコマ {other.sum()} 自動 {auto.sum()} うち誤り {(auto & ~good).sum()}  組 {[(round(a, 3), c) for a, c in known[n]]}")
-        for (r, d), g, a in zip(s, good, auto):
-            if not g:
-                print(f"     {'★自動 ' if a else ''}{r['name']} {r['size']} ずれ{d[1]:.2f} 隣とのずれ{d[2]:.2f} 差{d[0].margin:.2f} 比{d[0].aspect:.3f} {'・'.join(d[3])}" if d[0] else f"     {r['name']} なし")
+        for (r, d), g, a, e in zip(s, good, auto, ends):
+            if not g or a and e:
+                print(f"     {'★自動 ' if a else ''}{r['name']} {r['size']} ずれ{d[1]:.2f} 端まで{d[2]:.2f} 隣とのずれ{d[3]:.2f} 差{d[0].margin:.2f} 比{d[0].aspect:.3f} {'・'.join(d[4])}" if d[0] else f"     {r['name']} なし")
     print("合計", dict(total))
 
 
