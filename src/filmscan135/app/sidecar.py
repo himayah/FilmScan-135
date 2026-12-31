@@ -1,6 +1,6 @@
 """手動の指定とフォルダの設定の保存(設計書8.1)。
 
-置き場所は、写真のフォルダの filmscan135.json。書けなければ %LOCALAPPDATA%/filmscan135/sidecars/。
+置き場所は、写真のフォルダの filmscan135.json。書けなければ、アプリのデータの置き場所(paths.local_data)の sidecars/。
 読めなかったファイルは上書きしない。
 """
 
@@ -144,8 +144,10 @@ def _set_aside(path: Path) -> Path | None:
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     for n in range(1, 100):
         to = path.with_name(f"{path.name}.broken-{stamp}" + (f"-{n}" if n > 1 else ""))
+        if to.exists():  # Mac の os.rename は、同じ名前のファイルを黙って上書きする
+            continue
         try:
-            os.rename(path, to)  # Windows では、同じ名前があれば失敗する
+            os.rename(path, to)
             return to
         except FileExistsError:
             continue

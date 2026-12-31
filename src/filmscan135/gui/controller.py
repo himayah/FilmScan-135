@@ -407,7 +407,7 @@ class Controller(QObject):
         if not self._did(s.rotate_rest(name)):
             self.message.emit("以降のコマは、もう同じ向きです。" if n else "これより後ろのコマはありません。")
             return False
-        self.message.emit(f"{self.title(name)} より後ろの {n}コマを、同じ向きにしました。Ctrl+Z で戻せます。")
+        self.message.emit(f"{self.title(name)} より後ろの {n}コマを、同じ向きにしました。{strings.CTRL}Z で戻せます。")
         return True
 
     def set_tone(self, gesture: object, **changes: float | None) -> bool:
@@ -420,7 +420,7 @@ class Controller(QObject):
     def tone_to_all(self) -> bool:
         if not self._did(self.session.tone_to_all(self.current)):
             return False
-        self.message.emit("明るさの設定を、すべてのコマに当てはめました。Ctrl+Z で戻せます。")
+        self.message.emit(f"明るさの設定を、すべてのコマに当てはめました。{strings.CTRL}Z で戻せます。")
         return True
 
     def set_exclude(self, names: Sequence[str], exclude: bool) -> bool:

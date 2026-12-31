@@ -10,6 +10,7 @@ import logging
 import multiprocessing
 import os
 import signal
+import sys
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
@@ -62,7 +63,29 @@ class _MemoryStatus(ctypes.Structure):
                                                 "ullTotalVirtual", "ullAvailVirtual", "ullAvailExtendedVirtual")]
 
 
+class _MacMemory(ctypes.Structure):
+    """vm_statistics64(mach/vm_statistics.h)。単位はページ"""
+
+    _fields_ = [(name, ctypes.c_uint32) for name in ("free", "active", "inactive", "wire")] + [
+        ("counts1", ctypes.c_uint64 * 9), ("purgeable", ctypes.c_uint32), ("speculative", ctypes.c_uint32),
+        ("counts2", ctypes.c_uint64 * 4), ("pages", ctypes.c_uint32 * 4), ("uncompressed", ctypes.c_uint64)]
+
+
+def _mac_free_memory_gb() -> float:
+    """すぐ使えるメモリ。空きと、しばらく使われていない分(ファイルのキャッシュなど)を合わせる"""
+    system = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    system.mach_host_self.restype = ctypes.c_uint32
+    system.host_statistics64.argtypes = (ctypes.c_uint32, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32))
+    s = _MacMemory()
+    count = ctypes.c_uint32(ctypes.sizeof(s) // 4)
+    if error := system.host_statistics64(system.mach_host_self(), 4, ctypes.byref(s), ctypes.byref(count)):  # 4 = HOST_VM_INFO64
+        raise OSError(f"host_statistics64: {error}")
+    return (s.free + s.inactive) * os.sysconf("SC_PAGE_SIZE") / 2**30
+
+
 def free_memory_gb() -> float:
+    if sys.platform == "darwin":
+        return _mac_free_memory_gb()
     s = _MemoryStatus(dwLength=ctypes.sizeof(_MemoryStatus))
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(s)):
         raise ctypes.WinError()

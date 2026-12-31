@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import shutil
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -40,7 +41,9 @@ class StripStore:
             log.warning("帯の一時フォルダを作れないので、メモリに置く: %s", ex)
 
     def _path(self, a: FrameAnalysis) -> Path:
-        return self._folder / f"{a.frame_id.replace('|', '_')}.npy"  # | はファイル名に使えない
+        # | は Windows のファイル名に使えない。Mac では写真の名前にも使えるので、置き換えると別の写真と重なりうる
+        name = a.frame_id.replace("|", "_") if sys.platform == "win32" else a.frame_id
+        return self._folder / f"{name}.npy"
 
     def put(self, a: FrameAnalysis) -> FrameAnalysis:
         """帯をファイルに移し、帯を持たない解析結果を返す。移さないとき、移せないときは、そのまま返す"""
@@ -89,23 +92,33 @@ def clean_cache() -> None:
             shutil.rmtree(p, ignore_errors=True)
 
 
-_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-_kernel32.OpenProcess.argtypes = (ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong)
-_kernel32.OpenProcess.restype = ctypes.c_void_p
-_kernel32.WaitForSingleObject.argtypes = (ctypes.c_void_p, ctypes.c_ulong)
-_kernel32.WaitForSingleObject.restype = ctypes.c_ulong
-_kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
-_SYNCHRONIZE, _WAIT_OBJECT_0, _ERROR_INVALID_PARAMETER = 0x00100000, 0, 87
+if sys.platform == "win32":
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _kernel32.OpenProcess.argtypes = (ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong)
+    _kernel32.OpenProcess.restype = ctypes.c_void_p
+    _kernel32.WaitForSingleObject.argtypes = (ctypes.c_void_p, ctypes.c_ulong)
+    _kernel32.WaitForSingleObject.restype = ctypes.c_ulong
+    _kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+    _SYNCHRONIZE, _WAIT_OBJECT_0, _ERROR_INVALID_PARAMETER = 0x00100000, 0, 87
 
-
-def _is_running(pid: int) -> bool:
-    """はっきりしないときは、動いているとみなす(使っている帯を消さないため)"""
-    if pid >= 2**32:
-        return False
-    handle = _kernel32.OpenProcess(_SYNCHRONIZE, False, pid)
-    if not handle:
-        return ctypes.get_last_error() != _ERROR_INVALID_PARAMETER  # その番号のプロセスがない
-    try:
-        return _kernel32.WaitForSingleObject(handle, 0) != _WAIT_OBJECT_0
-    finally:
-        _kernel32.CloseHandle(handle)
+    def _is_running(pid: int) -> bool:
+        """はっきりしないときは、動いているとみなす(使っている帯を消さないため)"""
+        if pid >= 2**32:
+            return False
+        handle = _kernel32.OpenProcess(_SYNCHRONIZE, False, pid)
+        if not handle:
+            return ctypes.get_last_error() != _ERROR_INVALID_PARAMETER  # その番号のプロセスがない
+        try:
+            return _kernel32.WaitForSingleObject(handle, 0) != _WAIT_OBJECT_0
+        finally:
+            _kernel32.CloseHandle(handle)
+else:
+    def _is_running(pid: int) -> bool:
+        """はっきりしないときは、動いているとみなす(使っている帯を消さないため)"""
+        try:
+            os.kill(pid, 0)  # 0 は、プロセスがあるかを調べるだけで、何も送らない
+        except (ProcessLookupError, OverflowError):
+            return False
+        except OSError:  # ほかの利用者のプロセスなど
+            pass
+        return True

@@ -4,6 +4,11 @@ import os
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # numpy を読み込む前に決める。子プロセスにも引き継がれる
 
+import sys  # noqa: E402
+
+if sys.platform == "darwin":  # 作業中の画面に、窓やメニューを出さない
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
 import importlib.util  # noqa: E402
 
 import cv2  # noqa: E402
@@ -25,7 +30,12 @@ def reference():
 
 @pytest.fixture
 def local_data(tmp_path_factory, monkeypatch):
-    """アプリのデータの置き場所。本物の %LOCALAPPDATA% には触らない"""
+    """アプリのデータの置き場所。本物(%LOCALAPPDATA%、~/Library)には触らない"""
     folder = tmp_path_factory.mktemp("local")
+    if sys.platform == "darwin":
+        monkeypatch.setenv("HOME", str(folder))
+        base = folder / "Library" / "Application Support"
+        base.mkdir(parents=True)  # 本物の Mac には必ずある
+        return base / "filmscan135"
     monkeypatch.setenv("LOCALAPPDATA", str(folder))
     return folder / "filmscan135"

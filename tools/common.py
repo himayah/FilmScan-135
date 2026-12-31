@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 EDGES = "LRTB"
 TRUTH_NAME = "正解.json"
-FONTS = ("YuGothM.ttc", "meiryo.ttc", "msgothic.ttc")
+FONTS = ("YuGothM.ttc", "meiryo.ttc", "msgothic.ttc", "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc")
 
 
 class TruthError(Exception):

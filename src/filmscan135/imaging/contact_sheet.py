@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+import unicodedata
 from collections.abc import Sequence
 from functools import cache
 
@@ -15,7 +17,8 @@ _MARGIN, _GAP = 48, 28
 _TITLE, _NAME = 40, 24  # 文字の大きさ
 _TITLE_ROOM, _NAME_ROOM = 72, 38  # 文字のための高さ
 _INK = 40
-_FONTS = ("YuGothM.ttc", "meiryo.ttc", "msgothic.ttc")  # 日本語のファイル名を書ける、Windows の書体
+_FONTS = ("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",) if sys.platform == "darwin" else (
+    "YuGothM.ttc", "meiryo.ttc", "msgothic.ttc")  # 日本語のファイル名を書ける、Mac と Windows の書体
 
 
 def thumbnail(img: np.ndarray) -> np.ndarray:
@@ -60,6 +63,7 @@ def _font(size: int) -> ImageFont.FreeTypeFont:
 
 def _fit(text: str, font: ImageFont.FreeTypeFont, width: float) -> str:
     """入りきらなければ、前を省く。写真のファイル名は、終わりの方の番号で見分けるため"""
+    text = unicodedata.normalize("NFC", text)  # Mac のファイル名では、「が」が「か」と濁点に分かれていることがある
     if font.getlength(text) <= width:
         return text
     while text and font.getlength("…" + text) > width:

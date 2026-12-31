@@ -102,8 +102,8 @@ class GridView(QWidget):
 
     def _show_selection(self) -> None:
         n = len(self.selected())
-        self._selected.setText(f"{n}コマを選択中" if n else "コマを選んで向きをそろえます(Ctrl+Aで全部)")
-        self._selected.setToolTip("Shift か Ctrl を押しながらクリックすると、続けて選べます。\nダブルクリックか Enter で、1コマずつの画面に移ります")
+        self._selected.setText(f"{n}コマを選択中" if n else strings.SELECT)
+        self._selected.setToolTip(strings.SELECT_TIP)
 
     def selected(self) -> list[str]:
         """並んでいる順"""

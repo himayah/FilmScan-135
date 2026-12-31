@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Sequence
 from pathlib import PurePath
 
@@ -12,6 +13,14 @@ from ..imaging import pipeline as P
 from ..imaging.names import split_name
 
 APP = "filmscan135"
+# Qt は、Mac では Ctrl の指定を ⌘ キーに読み替える。画面の文言も合わせる
+CTRL, CTRL_KEY = ("⌘", "⌘") if sys.platform == "darwin" else ("Ctrl+", "Ctrl")
+SELECT = "コマを選んで向きをそろえます(Ctrl+Aで全部)"
+SELECT_TIP = (f"Shift か {CTRL_KEY} を押しながらクリックすると、続けて選べます。\n"
+              "ダブルクリックか Enter で、1コマずつの画面に移ります")
+if sys.platform == "darwin":  # Mac の書体は字の幅が広く、長い文は、いちばん小さいウィンドウに入りきらない
+    SELECT = "コマを選んで回せます"
+    SELECT_TIP = f"{CTRL}A で、全部のコマを選べます。\n{SELECT_TIP}"
 
 LABELS = {
     Category.ANALYZING: "解析中",

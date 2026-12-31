@@ -40,6 +40,15 @@ $env:FILMSCAN135_SAMPLES = "dev\Samples"      # 実写のサンプル。なけ�
 .venv\Scripts\python -m pytest -n 8
 ```
 
+Mac では、`.venv\Scripts\python` を `.venv/bin/python` に読み替える(このあとの道具も同じ)。Python は 3.12〜3.14。メモリ8GBなら `-n 3` くらいにする。画面のテストは Qt の `offscreen` で動かす(`tests/conftest.py`)。
+
+```sh
+python3.13 -m venv .venv
+.venv/bin/python -m pip install -r requirements.lock
+.venv/bin/python -m pip install -e ".[dev]"
+.venv/bin/python -m pytest -n 3
+```
+
 ## テストについて
 
 写真はリポジトリに入れない。テスト用の画像は、実行のたびに計算で作る。

@@ -27,7 +27,9 @@ def natural_key(name: str) -> list:
 
 def list_images(folder: Path) -> list[Path]:
     """フォルダの直下にある写真。サブフォルダは見ない(1章)"""
-    files = [p for p in Path(folder).iterdir() if p.suffix.lower() in SUFFIXES and p.is_file()]
+    # ._ で始まるのは、Mac が USBメモリなどに作る付属のファイル。拡張子は写真と同じでも、画像ではない
+    files = [p for p in Path(folder).iterdir()
+             if p.suffix.lower() in SUFFIXES and not p.name.startswith("._") and p.is_file()]
     return sorted(files, key=lambda p: (natural_key(p.name), p.name))
 
 
