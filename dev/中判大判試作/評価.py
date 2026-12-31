@@ -1,7 +1,7 @@
 """穴を使わない検出を、穴による結果と比べる。
 
-使い方: python 評価.py 基準.pickleのフォルダ 種類(light か mask か blank) [フォルダ名...]
-第1段の結果は、四辺検出.py が変わらなければ使い回す
+使い方: python 評価.py 基準.pickleのフォルダ 種類(light、mask、blank、edge115、edge160) [フォルダ名...]
+第1段の結果は、検出のコードと画像が変わらなければ使い回す。同時に動かす数は環境変数 WORKERS
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
-from 代用画像 import load  # noqa: E402
+from 代用画像 import CUTS, load  # noqa: E402
 
 
 WORKERS = int(os.environ.get("WORKERS", 18))
@@ -126,6 +126,24 @@ def run(ex, fn, jobs):
     return done
 
 
+def first_stage(ex, folder, rows, kind) -> list:
+    """第1段の結果。検出のコードか、そのコマの画像が変わっていれば計算し直す"""
+    cache = folder / f"第1段_{kind}.pickle"
+    old = pickle.loads(cache.read_bytes()) if cache.exists() else {}
+    code = code_hash()
+    old = {k: v for k, v in old.items() if isinstance(v, dict) and v["code"] == code}
+    stamps = {}
+    for r in rows:
+        s = (folder / "images" / f"{r['path'].stem}_{kind}.jpg").stat()
+        stamps[r["path"].stem] = (s.st_size, s.st_mtime_ns)
+    todo = [r for r in rows if old.get(r["path"].stem, {}).get("image") != stamps[r["path"].stem]]
+    for r, got in zip(todo, run(ex, _first, [(folder, r, kind) for r in todo])):
+        old[r["path"].stem] = dict(code=code, image=stamps[r["path"].stem], got=got)
+    if todo:
+        cache.write_bytes(pickle.dumps(old))
+    return [old[r["path"].stem]["got"] for r in rows]
+
+
 def report(rows, done, title, why=None):
     some = [(r, d, w) for r, d, w in zip(rows, done, why or [None] * len(rows)) if r["sure"] != "なし"]
     for part, names in (("fs001-4", ("fs001", "fs002", "fs003", "fs004")), ("fs005-7", ("fs005", "fs006", "fs007"))):
@@ -147,6 +165,12 @@ def report(rows, done, title, why=None):
                           f"| 差{f.margin:.2f} 比{f.aspect:.3f} 直角{f.skew:+.1f} {'・'.join(w)}" if f else "なし")
 
 
+def snapped(rows, done, cut: float) -> str:
+    """外れたコマのうち、上か下の辺がフィルムの切り口の位置にあるもの"""
+    bad = [d[1] for r, d in zip(rows, done) if r["sure"] != "なし" and wrong(d) > 0.3]
+    return f"外れ {len(bad)}コマのうち、上か下が切り口の位置 {sum(any(abs(e.get(k, 99) - cut) < 0.45 for k in 'TB') for e in bad)}"
+
+
 def wrong(d) -> float:
     return max(abs(v) for v in d[1].values()) if len(d[1]) == 4 else 99.0
 
@@ -156,17 +180,9 @@ def main(folder: Path, kind: str, only: list[str]) -> None:
     rows = with_truth([r for r in pickle.loads((folder / "基準.pickle").read_bytes()) if r["box"] is not None])
     if only:
         rows = [r for r in rows if r["folder"] in only]
-    cache = folder / f"第1段_{kind}.pickle"
     with ProcessPoolExecutor(min(WORKERS, len(rows))) as ex:
         t = time.perf_counter()
-        code = hash_of("四辺検出.py")
-        old = pickle.loads(cache.read_bytes()) if cache.exists() else {}
-        if old.get("code") != code:
-            old = {"code": code}
-        todo = [r for r in rows if r["path"].stem not in old]
-        old.update(zip([r["path"].stem for r in todo], run(ex, _first, [(folder, r, kind) for r in todo])))
-        cache.write_bytes(pickle.dumps(old))
-        firsts = [old[r["path"].stem] for r in rows]
+        firsts = first_stage(ex, folder, rows, kind)
         t1 = time.perf_counter() - t
         known = {n: groups([f[2] for r, f in zip(rows, firsts) if r["folder"] == n]) for n in sorted({r["folder"] for r in rows})}
         seconds = run(ex, _second, [(r, *f, known[r["folder"]]) for r, f in zip(rows, firsts)])
@@ -180,12 +196,16 @@ def main(folder: Path, kind: str, only: list[str]) -> None:
     from フォルダ import is_auto
     why = [is_auto(d[1][0], p[1][0], known[r["folder"]]) if p[1] else ["なし"] for r, d, p in zip(rows, done, picks)]
     report(rows, [d[1] for d in done], "フォルダ", why)
+    if kind in CUTS:
+        print(snapped(rows, [d[1] for d in done], CUTS[kind]))
     (folder / f"結果_{kind}.pickle").write_bytes(pickle.dumps(
         [dict(why=w, id=r["path"].stem, folder=r["folder"], confidence=r["confidence"], one=d[0], all=d[1], pool=p[1]) for r, d, p, w in zip(rows, done, picks, why)]))
 
 
-def hash_of(name: str) -> str:
-    return hashlib.sha1((Path(__file__).parent / name).read_bytes()).hexdigest()
+def code_hash() -> str:
+    from filmscan135.imaging import constants, frame_finder
+    files = (Path(__file__).parent / "四辺検出.py", Path(constants.__file__), Path(frame_finder.__file__))
+    return hashlib.sha1(b"".join(f.read_bytes() for f in files)).hexdigest()
 
 
 if __name__ == "__main__":
