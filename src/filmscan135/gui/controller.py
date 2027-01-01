@@ -14,6 +14,7 @@ from enum import Enum, auto
 from itertools import chain
 from pathlib import Path
 
+import numpy as np
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from ..app.batch import ContactSheet, ExportJob, ExportResult, Workers
@@ -24,7 +25,8 @@ from ..imaging.names import split_name
 from ..imaging.pipeline import move_edges
 from ..imaging.render import outside_photo, valid_quad
 from ..imaging.roll import mixed_film
-from ..imaging.strip import cut_size
+from ..imaging.lattice import film_to_px
+from ..imaging.strip import Rim, cut_size, rim
 from . import strings
 from .pictures import Pictures
 from .workers import Batch, Pool
@@ -62,13 +64,16 @@ class FrameView:
     text: str
     box: FrameBox | None
     spots: tuple[Spot, ...]
-    position: float | None  # 枠の中心。None なら動かせない
+    position: float | None  # 枠の中心。None なら、コマの並びに沿っては動かせない
+    can_step: bool  # 前後の位置か候補へ動かせる
     can_edit: bool  # 辺を動かせる
     size: tuple[int, int] | None  # 元の写真
     quad: list[tuple[float, float]] | None
     can_set_quad: bool
+    by_quad: bool  # 送り穴のないフィルム
+    outline: tuple[tuple[float, float], ...]  # 四隅を指定する画面に重ねる、今の枠 [元の写真の px]
     flip: tuple[bool, bool]  # 帯の左右、上下を反転して見せる
-    perforation: bool
+    perforation: Rim
     can_rotate: bool
     can_approve: bool
     can_reset: bool
@@ -188,7 +193,7 @@ class Controller(QObject):
                 return
             if error is not None:
                 self.error.emit(_reason(error))
-            job = s.settle_job()
+            job = s.settle_job(self._workers)
             self._decisions.submit(job.run, lambda result, ex: self._settled(s, job, result, ex))
 
         self._batch.start(work, item, done)
@@ -225,6 +230,12 @@ class Controller(QObject):
         """(解析が終わった写真, 全部)"""
         total = len(self.session.photos)
         return total - len(self.session.not_analyzed), total
+
+    @property
+    def deciding(self) -> bool:
+        """全部の写真を読み終え、枠を決めている。135ではすぐ終わるが、送り穴のないフィルムでは数秒以上かかる。中止はできない"""
+        done, total = self.progress
+        return self.session.analyzing and self.session.by_quad and done == total
 
     def shutdown(self) -> None:
         """裏の計算を止める。設定は保存しない"""
@@ -309,6 +320,7 @@ class Controller(QObject):
             self.filter = None
         if name != self.current:
             self.current = name
+            self.pictures.corners = False
             self._failed.clear()
             self._ask()
         self.pictures.open(name)
@@ -344,8 +356,12 @@ class Controller(QObject):
     def step(self, direction: int) -> bool:
         """画面で見た右(+1)か左(−1)の、隣の位置へ"""
         name = self.current
-        if name is None or self.session.position(name) is None:
+        if name is None or not self.session.can_step(name):
             return False
+        if self.session.by_quad:
+            if not (done := self._did(self.session.step(name, direction))):
+                self.message.emit("この先に、ほかの候補はありません。" if direction > 0 else "自動で選んだ枠です。この前に候補はありません。")
+            return done
         flipped, _ = self._flip(name)
         if self._did(self.session.step(name, -direction if flipped else direction)):
             return True
@@ -359,7 +375,15 @@ class Controller(QObject):
             self._edge_from = self.session.settings(self.current).edge_offset_mm.get(side, 0.0)
         return self._did(self.session.set_edge(self.current, side, self._edge_from + mm, gesture))
 
+    def set_corners(self, on: bool) -> None:
+        """四隅を指定する画面と、仕上がりの画面を切り替える。送り穴のないフィルムだけ"""
+        if self.session is not None and self.session.by_quad and self.current is not None:
+            self.pictures.corners = on
+            self.pictures.refresh()
+            self.frames_changed.emit()
+
     def set_quad(self, quad: Sequence[tuple[float, float]], gesture: object = None) -> bool:
+        self.pictures.corners = self.session.by_quad  # 枠ができても、四隅を指定する画面のままにする
         return self._did(self.session.set_quad(self.current, quad, gesture))
 
     def reset(self) -> bool:
@@ -433,7 +457,8 @@ class Controller(QObject):
         if not self._did(self.session.set_roll(include_perforation=on)):
             return False
         self.message.emit(f"{len(self.session.names)}コマすべてを、"
-                          + ("パーフォレーションまで含めて切り出します。" if on else "画像の部分だけ切り出します。"))
+                          + (("フィルムの縁まで" if self.session.by_quad else "パーフォレーションまで") + "含めて切り出します。" if on
+                             else "画像の部分だけ切り出します。"))
         return True
 
     def set_format(self, name: str) -> bool:
@@ -509,8 +534,8 @@ class Controller(QObject):
         if a is None or a.size is None:
             show = Show.NOTHING
         else:
-            show = Show.PHOTO if self.pictures.is_photo(name) else Show.STRIP
-        here, perforation = s.position(name), s.roll_settings.include_perforation
+            show = Show.PHOTO if self.pictures.wants_photo(name) else Show.STRIP
+        here, perforation = s.position(name), rim(a, s.roll_settings.include_perforation)
         spots = ()
         if here is not None and box is not None:
             spots = tuple(Spot(u, s.box_at(name, u) or move_edges(box, dict.fromkeys("LR", u - here)))
@@ -523,14 +548,19 @@ class Controller(QObject):
                 black = strings.BLACK_FILM
         category, tone = s.category(name), self.pictures.tone(name)
         pending = s.is_pending(name)
-        moved = settings.center_px is not None or bool(settings.edge_offset_mm)
+        moved = s.is_moved(name)
+        quad, outline = settings.quad_px, ()
+        if s.by_quad and box is not None and show is Show.PHOTO:
+            quad = quad or list(a.place.quad_px)
+            outline = tuple(map(tuple, film_to_px(a.map, _around(box))))
         text = strings.explain(category, frame, moved=moved, pending=pending, thin=self.pictures.is_thin(name), black=black)
         if show is Show.PHOTO and settings.quad_px is not None and not valid_quad(settings.quad_px):
             text = strings.TWISTED
         return FrameView(
             name=name, title=self.title(name), show=show, category=category, label=self.label(name), text=text,
-            box=box, spots=spots, position=here, can_edit=here is not None and box is not None and not pending,
-            size=a and a.size, quad=settings.quad_px, can_set_quad=s.ready and show is Show.PHOTO,
+            box=box, spots=spots, position=here, can_step=s.can_step(name), can_edit=s.can_edit(name),
+            size=a and a.size, quad=quad, can_set_quad=s.ready and show is Show.PHOTO,
+            by_quad=s.by_quad, outline=outline,
             flip=self._flip(name), perforation=perforation, can_rotate=frame is not None,
             can_approve=s.ready and s.can_approve(name),
             can_reset=frame is not None and (moved or settings.approved or show is Show.PHOTO and settings.quad_px is not None),
@@ -551,8 +581,13 @@ class Controller(QObject):
             found.append(Notice(f"保存されていた設定を読み込めませんでした({kept})。変更は保存されません。", True))
         elif kept:
             found.append(Notice(f"保存されていた設定を読み込めませんでした。元のファイルは {kept} として残してあります。"))
+        if s.by_quad:
+            found.append(Notice(strings.UNPROVEN))
         if s.ready:
-            if mixed_film(s.roll):
+            if s.by_quad:
+                if not s.roll and len(s.names) > 1:
+                    found.append(Notice(strings.NO_GROUP))
+            elif mixed_film(s.roll):
                 names = strings.some([self.title(n) for n in s.roll.mixed])
                 found.append(Notice("別のフィルムが混ざっている可能性があります" + (f": {names}" if names else "。")))
             elif s.roll.phi is None and any(s.box(n) for n in s.names):
@@ -579,9 +614,22 @@ def _reason(error: Exception) -> str:
     return error.user_message if isinstance(error, FilmScanError) else FilmScanError.user_message
 
 
-def _info(a: FrameAnalysis | None, box: FrameBox | None, perforation: bool) -> str:
+def _around(b: FrameBox) -> np.ndarray:
+    """枠に沿って1周する点 (u, v)"""
+    t = np.linspace(-1, 1, 15)
+    u = (b.left.pos + b.right.pos + t * (b.right.pos - b.left.pos)) / 2
+    v = (b.top.pos + b.bottom.pos + t * (b.bottom.pos - b.top.pos)) / 2
+    return np.concatenate([np.stack([u, b.top.at(t)], 1), np.stack([b.right.at(t), v], 1),
+                           np.stack([u, b.bottom.at(t)], 1)[::-1], np.stack([b.left.at(t), v], 1)[::-1]])
+
+
+def _info(a: FrameAnalysis | None, box: FrameBox | None, perforation: Rim) -> str:
     """切り出す大きさと、送り穴の数"""
-    if box is None or a is None or a.lattice is None:
+    if box is None or a is None:
         return ""
     width, height = cut_size(box, perforation)
+    if a.place is not None:
+        return f"切り出し 約{width * a.place.mm:.0f} × {height * a.place.mm:.0f} mm\n縦横比 {max(width / height, height / width):.3f}"
+    if a.lattice is None:
+        return ""
     return f"切り出し {width:.2f} × {height:.2f} mm\n送り穴 {a.lattice.n_holes}個　ずれ {a.lattice.rms_mm:.3f} mm"

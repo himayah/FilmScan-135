@@ -24,6 +24,12 @@ def roll_switches(controller: Controller) -> tuple[QCheckBox, QCheckBox]:
     return perforation, mirror
 
 
+def name_perforation(box: QCheckBox, by_quad: bool) -> None:
+    """送り穴のないフィルムでは、「フィルムの縁まで含める」にする"""
+    box.setText(strings.RIM if by_quad else strings.PERFORATION)
+    box.setToolTip(strings.RIM_TIP if by_quad else strings.PERFORATION_TIP)
+
+
 class GridView(QWidget):
     opened = Signal(str)  # ダブルクリックか Enter
 
@@ -92,6 +98,7 @@ class GridView(QWidget):
         self.film.setCurrentIndex(self.film.findData(s.roll_settings.film_format))
         for b in self.turn:
             b.setEnabled(s.ready)
+        name_perforation(self.perforation, s.by_quad)
         self.perforation.setChecked(s.roll_settings.include_perforation)
         self.mirror.setChecked(s.roll_settings.mirror)
         self.grid.viewport().update()

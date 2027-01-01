@@ -1,7 +1,10 @@
-"""穴を使わずに、コマの四辺を「長方形を斜めから見た形」として探す試作(中判大判検討.md の段階0)。
+"""穴のないフィルム: コマの四辺を「長方形を斜めから見た形」として探す(設計書4.12)。
 
 長さの単位は、コマの短辺を24とした相対値。135では、ほぼ mm に当たる。
 手順: 縮小画像で線の候補 → 四辺の組み合わせ → 周りの明るさで選び直す → 展開して精密化
+
+しきい値は、135の実写の穴を隠した画像と、合成写真で決めた。実物のブローニーと4x5では確かめていない。
+変えたら dev/中判大判試作/ の道具で確かめること(経過は dev/docs/中判大判検討.md)
 """
 
 from __future__ import annotations
@@ -12,10 +15,10 @@ from functools import cache
 import cv2
 import numpy as np
 
-from filmscan135.imaging import constants as C
-from filmscan135.imaging.frame_finder import _fit_curve, _step, _vote
+from . import constants as C
+from .frame_finder import _fit_curve, _step, _vote
 
-SHORT = 24.0  # コマの短辺
+SHORT = C.QUAD_SHORT
 LONG_PX = 1008  # 候補を探す縮小画像の長辺
 SLOPES = np.arange(-0.36, 0.3601, 0.01)
 LINE_PX = 604  # そのうち、線の候補を挙げるときの長辺
@@ -353,6 +356,13 @@ def unbounded(x: np.ndarray, quad: np.ndarray, aspect: float, level: dict[str, f
     return out
 
 
+def film_along(fill: dict[str, float], film: str | None) -> str:
+    """ブローニーのフィルムの長手方向。"LR"=写真の横、"TB"=縦、""=分からない。両端が見えた向きが、幅方向"""
+    if film != STRIP or len(fill) != 1:  # 切り離したコマは四方とも端が見えるので、分からない
+        return ""
+    return "TB" if "LR" in fill else "LR"
+
+
 def misfit(fill: dict[str, float], film: str | None) -> float:
     """フィルムの幅と合わない度合い。0〜1。端が見えていなければ 0"""
     if film is None or not fill:
@@ -455,8 +465,11 @@ CLOSE = ((0.4, 0.3, 0.5), (0.25, 0.2, 0.5))  # 縦横比から予測した四角
 INNER = ((0.2, 0.3, 0.4), (0.15, 0.2, 0.4))  # 切り口の内側の縁に合わせ直すとき。広いと、切り口へ戻る
 
 
-def refine(img: np.ndarray, quad: np.ndarray, f: float, rough: bool = False, reach=FINE):
-    """仮の四角形で展開 → 四辺を測る → 四隅を作り直す。img は8bit、rough では縮小画像の対数"""
+def refine(img: np.ndarray, quad: np.ndarray, f: float, rough: bool = False, reach=FINE, hold: float | None = None):
+    """仮の四角形で展開 → 四辺を測る → 四隅を作り直す。img は8bit、rough では縮小画像の対数。
+
+    hold があれば、得点がそれに満たない辺は動かさない(手で置いた四隅から探すとき)
+    """
     S, pad = (16, 2.0) if rough else (C.STRIP_PPM, 2.0)
     window = 3 if rough else round(C.REFINE_WINDOW * S)
     size = img.shape[::-1]
@@ -480,7 +493,7 @@ def refine(img: np.ndarray, quad: np.ndarray, f: float, rough: bool = False, rea
             step = _solid_step(x, window, sign)
             d, g, q, score = (_fit_rough(step, start + pad, t, near, tilt, bow, S) if rough
                               else _fit_curve(step, start + pad, t, near, tilt, bow))
-            out[k] = (start + d, g, q, score)
+            out[k] = (start, 0.0, 0.0, score) if hold is not None and score < hold else (start + d, g, q, score)
         L, R, T, B = (out[k] for k in SIDES)
 
         def corner(v, sv, z, sz):  # 縦の辺の端と、横の辺の端の交点。弓は端で0なので、傾きだけでよい
@@ -535,6 +548,7 @@ def measure(x: np.ndarray, quad: np.ndarray, f: float, film: str | None = None, 
     s["cut"] = cuts(x, quad, asp)
     s["fill"] = film_fill(x, quad, asp, s["level"]) if film else {}
     s["misfit"] = misfit(s["fill"], film)
+    s["along"] = film_along(s["fill"], film)
     s["unbounded"] = unbounded(x, quad, asp, s["level"]) if film == SHEET else ""
     s["edges"] = [curves[e][1] for e in SIDES]
     s["score"] = float(sum(s["edges"]))

@@ -5,11 +5,14 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from ..core.models import DisplayStrip, FilmMap, FrameBox
+from ..core.models import DisplayStrip, FilmMap, FrameAnalysis, FrameBox
 from . import constants as C
 from .lattice import film_to_px, resample
 
 V0, V1 = -C.STRIP_MARGIN, C.ROW_GAP + C.STRIP_MARGIN  # 帯の幅方向の範囲
+
+# 切り出す範囲。False=画像の部分だけ、True=送り穴まで、数=四辺から外へ広げる幅(送り穴のないフィルム)
+Rim = bool | float
 
 
 def _along(m: FilmMap, v: float, step: float) -> tuple[np.ndarray, np.ndarray]:
@@ -48,18 +51,28 @@ def spread(x: np.ndarray, nx: int, ny: int) -> np.ndarray:
     return cv2.remap(x.astype(np.float32), i, j, cv2.INTER_LINEAR)
 
 
-def display_grid(m: FilmMap, u0: float, u1: float) -> tuple[np.ndarray, np.ndarray]:
+def v_range(a: FrameAnalysis) -> tuple[float, float]:
+    """帯の幅方向の範囲"""
+    return a.place.v if a.place else (V0, V1)
+
+
+def rim(a: FrameAnalysis | None, perforation: bool) -> Rim:
+    """「送り穴(フィルムの縁)まで含める」の設定での、切り出す範囲"""
+    return a.place.rim if perforation and a is not None and a.place else perforation
+
+
+def display_grid(m: FilmMap, u0: float, u1: float, v: tuple[float, float] = (V0, V1)) -> tuple[np.ndarray, np.ndarray]:
     """DisplayStrip の各画素が読む元画像の位置 (x, y)。検出用の帯(resample)は全画素で計算するが、こちらは GRID_STEP
     ごとに計算して広げる。差は、写っている範囲で最大0.25px"""
-    nu, nv = round((u1 - u0) * C.STRIP_PPM), round((V1 - V0) * C.STRIP_PPM)
-    u, v = np.meshgrid(*(a + (np.arange(0, n + C.GRID_STEP, C.GRID_STEP) + 0.5) / C.STRIP_PPM for a, n in ((u0, nu), (V0, nv))))
+    nu, nv = round((u1 - u0) * C.STRIP_PPM), round((v[1] - v[0]) * C.STRIP_PPM)
+    u, v = np.meshgrid(*(a + (np.arange(0, n + C.GRID_STEP, C.GRID_STEP) + 0.5) / C.STRIP_PPM for a, n in ((u0, nu), (v[0], nv))))
     q = film_to_px(m, np.stack([u.ravel(), v.ravel()], 1)).reshape(*u.shape, 2)
     return spread(q[..., 0], nu, nv), spread(q[..., 1], nu, nv)
 
 
 def _strip_px(d: DisplayStrip, u: np.ndarray, v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """(u, v) の、帯の中の画素の位置"""
-    return ((u - d.u0) * d.ppm - 0.5).astype(np.float32), ((v - V0) * d.ppm - 0.5).astype(np.float32)
+    return ((u - d.u0) * d.ppm - 0.5).astype(np.float32), ((v - d.v0) * d.ppm - 0.5).astype(np.float32)
 
 
 def read_strip(d: DisplayStrip, u: np.ndarray, v: np.ndarray) -> np.ndarray:
@@ -78,21 +91,26 @@ def off_photo(d: DisplayStrip, u: np.ndarray, v: np.ndarray) -> np.ndarray:
     return cv2.remap(outside, *_strip_px(d, u, v), cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=255) > 0
 
 
-def cut_size(box: FrameBox, perforation: bool) -> tuple[float, float]:
+def cut_size(box: FrameBox, perforation: Rim) -> tuple[float, float]:
     """切り出す範囲の幅と高さ [mm]。四隅で決める。辺の中央は反りで伸び縮みして見える"""
     width = box.right.pos - box.left.pos - 2 * C.INSET
+    if type(perforation) is float:
+        return box.right.pos - box.left.pos + 2 * perforation, box.bottom.pos - box.top.pos + 2 * perforation
     return width, C.ROW_GAP + 2 * C.EDGE if perforation else box.bottom.pos - box.top.pos - 2 * C.INSET
 
 
-def frame_uv(box: FrameBox, nx: int, ny: int, step: int = 1, perforation: bool = False) -> tuple[np.ndarray, np.ndarray]:
+def frame_uv(box: FrameBox, nx: int, ny: int, step: int = 1, perforation: Rim = False) -> tuple[np.ndarray, np.ndarray]:
     """nx×ny の出力の各画素が読む (u, v)。step ごとに求める(右端と下端は、出力の少し外まで)。
 
     四辺の曲線の間を補間するので、反りによる弓なりも伸びる。perforation では、上下を直線で切り、
-    左右の辺は上下辺より外側で端の値をそのまま使う
+    左右の辺は上下辺より外側で端の値をそのまま使う。幅を渡すと、四辺とも直線で、その幅だけ外側を切る
     """
     a = (np.arange(0, nx + step, step) + 0.5) / nx
     b = (np.arange(0, ny + step, step) + 0.5) / ny
     a, b = np.meshgrid(a, b)
+    if type(perforation) is float:
+        width, height = cut_size(box, perforation)
+        return box.left.pos - perforation + width * a, box.top.pos - perforation + height * b
     if perforation:
         v = -C.EDGE + (C.ROW_GAP + 2 * C.EDGE) * b
         top, bottom = box.top.pos, box.bottom.pos

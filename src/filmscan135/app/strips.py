@@ -19,7 +19,7 @@ from .paths import local_data
 
 log = logging.getLogger(__name__)
 
-IN_MEMORY = 50  # これを超えるコマ数なら、ファイルに置く。帯は1枚6〜8MB
+IN_MEMORY = 50  # これを超えるコマ数なら、ファイルに置く。帯は1枚6〜8MB。送り穴のないフィルムの写真は約12MBなので、2コマと数える
 
 _opened = itertools.count(1)
 
@@ -60,7 +60,7 @@ class StripStore:
 
     def load(self, a: FrameAnalysis) -> FrameAnalysis:
         """帯を持つ解析結果"""
-        if a.strip is not None or a.map is None:
+        if a.strip is not None or a.map is None and a.focal is None:  # 送り穴のないフィルムでは、枠が見つからなくても写真を置いてある
             return a
         return replace(a, strip=np.load(self._path(a), allow_pickle=False))
 

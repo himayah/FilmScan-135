@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import logging
 import re
 from pathlib import Path
 
@@ -18,6 +19,9 @@ HEIF_SUFFIXES = (".heic", ".heif")
 SUFFIXES = (*HEIF_SUFFIXES, ".jpg", ".jpeg", ".png", ".tif", ".tiff")
 
 Luma = tuple[float, float, float]
+
+log = logging.getLogger(__name__)
+_EXIF_IFD, _FOCAL_35MM = 0x8769, 0xA405  # EXIF の番号
 
 
 def natural_key(name: str) -> list:
@@ -45,6 +49,23 @@ def load_image(path: Path) -> tuple[np.ndarray, Luma]:
 
 def load_rgb(path: Path) -> np.ndarray:
     return load_image(path)[0]
+
+
+def focal_35mm(path: Path) -> float | None:
+    """焦点距離を35mm判に換算した値 [mm](EXIF)。記録がないか、読めなければ None"""
+    path = Path(path)
+    try:
+        if path.suffix.lower() in HEIF_SUFFIXES:
+            exif = Image.Exif()
+            exif.load(pillow_heif.open_heif(str(path)).info.get("exif") or b"")
+        else:
+            with Image.open(path) as im:
+                exif = im.getexif()
+        value = float(exif.get_ifd(_EXIF_IFD).get(_FOCAL_35MM) or 0)
+    except Exception as ex:  # 壊れた記録では、ライブラリからさまざまな例外が出る。なくても処理できる
+        log.warning("%s 焦点距離を読めない: %s: %s", path.name, type(ex).__name__, ex)
+        return None
+    return value if 8 <= value <= 300 else None
 
 
 def encoded_gray(rgb: np.ndarray) -> np.ndarray:

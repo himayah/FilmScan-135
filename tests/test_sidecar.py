@@ -118,7 +118,7 @@ def test_broken_file_that_cannot_be_renamed(folder, monkeypatch):
 
 
 def test_newer_version(folder):
-    write(folder / "filmscan135.json", schema_version=4, frames="知らない形")
+    write(folder / "filmscan135.json", schema_version=5, frames="知らない形")
     raw = (folder / "filmscan135.json").read_bytes()
     got = Sidecar(folder).load()
     assert got.too_new and not got.can_save and got.items == {}
@@ -179,7 +179,7 @@ def test_newer_of_the_two_places(folder):
 def test_newer_version_in_the_spare_place(folder):
     s = Sidecar(folder)
     write(s.path, roll_settings={"mirror": True})
-    write(s.spare, schema_version=4)
+    write(s.spare, schema_version=5)
     assert s.load() == sidecar.Loaded(can_save=False, too_new=True)
 
 

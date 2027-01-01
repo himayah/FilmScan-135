@@ -284,7 +284,7 @@ def test_choosing_the_format(w, made):
 def test_choosing_the_format_in_the_menu(w, made):
     c, actions, box = w.controller, w.film_actions, w.grid.film
     menu = next(m for m in w.menuBar().findChildren(QMenu) if m.title() == "フィルム")
-    assert [a.text() for a in menu.actions() if not a.isSeparator()] == ["通常サイズ", "ハーフ判", "解析し直す"]
+    assert [a.text() for a in menu.actions() if not a.isSeparator()] == [*strings.FILM.values(), "解析し直す"]
     assert actions["half"].isChecked() and not actions["full"].isChecked()
     halves = c._workers.analyses
     c._workers.analyses = {p: replace(a[0], frame_id=p, format=None) for p, a in made[1].items()}

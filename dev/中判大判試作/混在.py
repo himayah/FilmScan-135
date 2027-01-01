@@ -28,7 +28,7 @@ def _reference(path):
 def _light(folder, path, m):
     from filmscan135.imaging.loader import encoded_gray, load_rgb
     from 代用画像 import _uv, fill_holes
-    from 四辺検出 import first, shrink
+    from filmscan135.imaging.quad_finder import first, shrink
     out = folder / "images" / f"{path.stem}_light.jpg"
     gray = encoded_gray(load_rgb(path))
     cv2.imencode(".jpg", fill_holes(gray, m, *_uv(m, gray.shape)), [cv2.IMWRITE_JPEG_QUALITY, 97])[1].tofile(out)
@@ -39,8 +39,8 @@ def _light(folder, path, m):
 
 def _rest(folder, stem, size, small, k, found, known, frames):
     """frames: この写真に写っているコマの、(写像、枠、確信度)"""
-    from フォルダ import is_auto, second
-    from 四辺検出 import finish
+    from filmscan135.imaging.quad_roll import is_auto, second
+    from filmscan135.imaging.quad_finder import finish
     c = second(small, found, focal(size) * k, known)
     if not c:
         return None, {}, 99.0, ["なし"], ""
@@ -55,7 +55,7 @@ def main(folder: Path, mix: list[str]) -> None:
     from filmscan135.imaging.loader import list_images
     from filmscan135.imaging.pipeline import decide
     from filmscan135.imaging.roll import compute_roll
-    from フォルダ import groups
+    from filmscan135.imaging.quad_roll import groups
     base = Path(__file__).resolve().parents[1] / "Samples"
     full = [r for r in with_truth([r for r in pickle.loads((folder / "基準.pickle").read_bytes()) if r["box"] is not None]) if r["folder"] in mix]
     with ProcessPoolExecutor(min(WORKERS, 16), initializer=cv2.setNumThreads, initargs=(1,)) as ex:
@@ -78,7 +78,7 @@ def main(folder: Path, mix: list[str]) -> None:
         for title, use in (("ハーフ判だけ", range(len(photos))), ("混在", range(len(jobs)))):
             known = groups([jobs[i][5] for i in use])
             done = run(ex, _rest, [(*jobs[i][:6], known, jobs[i][6]) for i in use])
-            print(f"== {title}  組 {[(round(a, 3), n) for a, n in known]}")
+            print(f"== {title}  組 {[(round(a, 3), n) for a, n, *_ in known]}")
             for part in ("fs008", "fs009", *mix):
                 s = [(jobs[i], d) for i, d in zip(use, done) if names[i] == part and (part in ("fs008", "fs009") or jobs[i][6][0]["sure"] != "なし")]
                 if not s:

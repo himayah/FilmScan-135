@@ -27,7 +27,9 @@ NAME = "filmscan135.json"
 APP = "filmscan135"
 # 検出の方式を変えたら上げる。そのときは必ず、前の版を読む処理(辺を動かしたコマの approved を外す)を _parse に足すこと。
 # 足さないと、前の版の設定がすべて「壊れている」扱いになる。1 は使われなかった旧設計なので読まない
-VERSION = 3
+VERSION = 4
+QUAD_VERSION = 4  # 送り穴のないフィルム。前の版のアプリは読めないので、「新しい版で作られた」と扱わせる
+HALF_VERSION = 3
 FULL_VERSION = 2  # 通常サイズのフォルダ。中身は2のままなので、前の版のアプリでも読めるように、2と書く
 
 # 手で指定できる範囲(GUI設計書5.2、5.3)
@@ -108,7 +110,7 @@ class Sidecar:
     def save(self, roll: RollSettings, items: dict[str, Item]) -> Path:
         """保存した場所を返す。どちらの場所にも書けないか、読み直せない値があれば SettingsSaveError"""
         data = {
-            "schema_version": FULL_VERSION if roll.film_format == FULL.name else VERSION,
+            "schema_version": _version(roll),
             "app": APP,
             "saved_at": datetime.now().astimezone().isoformat(timespec="milliseconds"),
             "roll_settings": _roll_json(roll),
@@ -132,6 +134,12 @@ class Sidecar:
         except OSError as ex:  # 日時が古いので、次に読むときは使われない
             log.warning("予備の設定を消せない: %s", ex)
         return self.path
+
+
+def _version(roll: RollSettings) -> int:
+    if roll.film_format == FULL.name:
+        return FULL_VERSION
+    return QUAD_VERSION if FORMATS[roll.film_format].film else HALF_VERSION
 
 
 def check_roll(r: RollSettings) -> None:

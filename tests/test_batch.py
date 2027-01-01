@@ -366,7 +366,7 @@ def test_cli_with_many_frames(roll_folder, tmp_path, monkeypatch, local_data):
     seen = []
     real = cli._report
     monkeypatch.setattr(strips, "IN_MEMORY", 4)
-    monkeypatch.setattr(cli, "_report", lambda frames, roll: (
+    monkeypatch.setattr(cli, "_report", lambda frames, roll, *_: (
         seen.extend((local_data / "cache").rglob("*.npy")), real(frames, roll),
         seen.append(all(f.analysis.strip is None for f in frames))))
     assert cli.main([str(roll_folder), "--out", str(filed), "--jobs", "2"]) == 1

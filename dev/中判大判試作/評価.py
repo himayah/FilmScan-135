@@ -106,18 +106,18 @@ def _guard(fn, job):
 
 
 def _first(folder, row, kind):
-    from 四辺検出 import first, shrink
+    from filmscan135.imaging.quad_finder import first, shrink
     small, k = shrink(load(folder, row["path"].stem, kind))
     return small, k, first(small, focal(row["size"]) * k)
 
 
 def _second(row, small, k, found, known):
-    from フォルダ import second
+    from filmscan135.imaging.quad_roll import second
     return second(small, found, focal(row["size"]) * k, known)
 
 
 def _finish(folder, row, kind, k, best):
-    from 四辺検出 import finish
+    from filmscan135.imaging.quad_finder import finish
     best = finish(load(folder, row["path"].stem, kind), best, k, focal(row["size"]))
     return best, *errors(row, best)
 
@@ -182,7 +182,7 @@ def wrong(d) -> float:
 
 
 def main(folder: Path, kind: str, only: list[str]) -> None:
-    from フォルダ import groups
+    from filmscan135.imaging.quad_roll import groups
     rows = with_truth([r for r in pickle.loads((folder / "基準.pickle").read_bytes()) if r["box"] is not None])
     if only:
         rows = [r for r in rows if r["folder"] in only]
@@ -197,9 +197,9 @@ def main(folder: Path, kind: str, only: list[str]) -> None:
         jobs = [(folder, r, kind, f[1], c[0]) for r, f, p in zip(rows, firsts, picks) for c in p if c]
         ends = iter(run(ex, _finish, jobs))
         done = [[next(ends) if c else (None, {}, 99.0) for c in p] for p in picks]
-        print(f"== {kind}  秒 {t1:.0f}+{t2:.0f}+{time.perf_counter() - t - t1 - t2:.0f}  組", {n: [(round(a, 3), c) for a, c in g] for n, g in known.items()})
+        print(f"== {kind}  秒 {t1:.0f}+{t2:.0f}+{time.perf_counter() - t - t1 - t2:.0f}  組", {n: [(round(a, 3), c) for a, c, *_ in g] for n, g in known.items()})
     report(rows, [d[0] for d in done], "1枚だけ")
-    from フォルダ import is_auto
+    from filmscan135.imaging.quad_roll import is_auto
     why = [is_auto(d[1][0], p[1][0], known[r["folder"]], r["size"]) if p[1] else ["なし"] for r, d, p in zip(rows, done, picks)]
     report(rows, [d[1] for d in done], "フォルダ", why)
     if kind in CUTS:
@@ -209,8 +209,8 @@ def main(folder: Path, kind: str, only: list[str]) -> None:
 
 
 def code_hash() -> str:
-    from filmscan135.imaging import constants, frame_finder
-    files = (Path(__file__).parent / "四辺検出.py", Path(constants.__file__), Path(frame_finder.__file__))
+    from filmscan135.imaging import constants, frame_finder, quad_finder
+    files = (Path(m.__file__) for m in (quad_finder, constants, frame_finder))
     return hashlib.sha1(b"".join(f.read_bytes() for f in files)).hexdigest()
 
 

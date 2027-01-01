@@ -168,8 +168,9 @@ CANDIDATE_RANGE = 17.0  # 写真の中央から
 # ---- 判型(5.7)。上の値は通常サイズのもの。判型で変わるものは、この組から読む
 FULL = FrameFormat("full", FRAME_PITCH, COARSE_WIDTHS, FRAME_WIDTH, (FRAME_TOP, FRAME_BOTTOM), (TB_RANGE_SOLO, TB_RANGE), TB_SD,
                    GAP_START, CANDIDATE_RANGE, quad_aspect=2 / 3)
-HALF = FrameFormat("half", 4 * PITCH, (16.7, 18.3), 17.4, (2.10, 26.30), (0.60, 0.45), 0.20, 1.6, 9.0, quad_aspect=4 / 3)
-FORMATS = {f.name: f for f in (FULL, HALF)}
+HALF = FrameFormat("half", 4 * PITCH, (16.7, 18.3), 17.4, (2.10, 26.30), (0.60, 0.45), 0.20, 1.6, 9.0, quad_aspect=4 / 3, single=False)
+BROWNIE, SHEET = FrameFormat("120", film="strip"), FrameFormat("4x5", film="sheet")  # 送り穴のないフィルム(4.12、5.8)
+FORMATS = {f.name: f for f in (FULL, HALF, BROWNIE, SHEET)}
 
 # ---- ハーフ判: 1枚の写真に写っているコマの並びと、フィルムの反り(4.11)
 ROW_CURL, ROW_CURL_SD = 0.035, 0.030  # 反りの目安と、その幅。中央が浮いて大きく写る割合
@@ -188,6 +189,22 @@ END_REBATE_LIT = 0.5  # 余白のうち、透過光がこの割合以上なら�
 END_REBATE_SEEN = 0.25  # 余白のうち、写っている(未露光部より暗くない)割合がこれ未満の側は、調べるのに使わない
 END_UNSURE = 0.5  # 切り口かコマの間かを決められない所に、枠がこれより近ければ要確認
 ROW_NEAR = 17.0  # 同じ写真の枠の中心がこれより近ければ、両方とも要確認。コマ送りは19mm、実写の最小は18.21mm
+
+# ---- 送り穴のないフィルム(4.12、5.8)。長さは、コマの短辺を24とした値。四辺を探すしきい値は quad_finder と quad_roll にある
+QUAD_SHORT = 24.0  # コマの短辺
+QUAD_PX = 4032  # 四辺を探す画像の長辺の上限 [px]
+QUAD_FOCAL = 26.0  # 写真に焦点距離の記録がないときの値。35mm判に換算した mm。スマートフォンの広角の目安
+QUAD_MARGIN = 6.0  # 帯に含める、コマの外側の幅
+# 手で置いた四隅から縁を探す範囲(前後、傾き、弓)。2回に分けて狭める。1回目から弓を許すと、近くの別の線に合いやすい
+QUAD_SNAP = ((0.4, 0.3, 0.0), (0.15, 0.1, 0.3))
+QUAD_OTHERS = 6  # 「次の候補」で選べる四角形の数
+QUAD_APART = 0.03  # これより離れた四角形だけを、別の候補とみなす。短辺に対する比
+QUAD_BASE = (0.25, 0.55)  # 未露光部の標本: 四辺の外側
+QUAD_BASE_OVER = 0.25  # ほかの辺よりこれ以上明るい辺の標本は、フィルムの外の光とみなして使わない
+# 実寸の目安 [mm]。規格書や実物では確かめていない。切り出す形には影響せず、表示と、縁まで含める幅だけに使う
+BROWNIE_ACROSS, SHEET_LONG = 56.0, 120.0  # ブローニーの画面の、フィルムの幅方向 / 4x5の画面の長辺
+BROWNIE_645 = (1.28, 1.43)  # フィルムの向きが分からず、長辺/短辺がこの間なら、6x4.5とみなす(6x8は区別できない)
+BROWNIE_RIM, SHEET_RIM = 2.5, 3.2  # フィルムの端のすぐ内側まで
 
 # ---- 階調(4.9、5.4)。明るさは自然対数、濃度は常用対数
 LUM_MIN = 1e-4  # 線形輝度の下限

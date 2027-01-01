@@ -849,7 +849,7 @@ def test_settings_changed_before_the_photo_is_checked(s, folder, analyses):
 
 
 @pytest.mark.parametrize("content, too_new", [
-    ("{", False), ('{"schema_version": 4, "app": "filmscan135", "frames": 1}', True)])
+    ("{", False), ('{"schema_version": 5, "app": "filmscan135", "frames": 1}', True)])
 def test_unreadable_settings_are_not_overwritten(folder, analyses, content, too_new):
     path = folder / "filmscan135.json"
     path.write_text(content, "utf8")

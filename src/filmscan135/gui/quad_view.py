@@ -1,4 +1,4 @@
-"""送り穴が見つからなかったコマ。元の写真の上で、四隅を直接指定する(GUI設計書3.5)。"""
+"""元の写真の上で、四隅を直接指定する(GUI設計書3.5)。送り穴が見つからなかったコマと、送り穴のないフィルム。"""
 
 from __future__ import annotations
 
@@ -49,8 +49,12 @@ class QuadView(QWidget):
 
     def corners(self) -> list[QPointF]:
         """四隅の、画面の上の位置"""
+        return [self._at(q) for q in self._quad()]
+
+    def _at(self, q: tuple[float, float]) -> QPointF:
+        """元の写真の座標の、画面の上の位置"""
         r, (w, h) = self._area(), self._view.size
-        return [QPointF(r.x() + x / w * r.width(), r.y() + y / h * r.height()) for x, y in self._quad()]
+        return QPointF(r.x() + q[0] / w * r.width(), r.y() + q[1] / h * r.height())
 
     def paintEvent(self, e) -> None:
         p = QPainter(self)
@@ -68,6 +72,9 @@ class QuadView(QWidget):
         p.drawPolygon(points)
         p.setPen(QPen(QColor(theme.MANUAL), 2.2))
         p.drawPolygon(points)
+        if self._view.outline:  # 近くの縁に合わせた枠
+            p.setPen(QPen(QColor(theme.OK), 1.6))
+            p.drawPolygon(QPolygonF([self._at(q) for q in self._view.outline]))
         p.setBrush(QColor(theme.MANUAL))
         for q in points:
             p.drawEllipse(q, RADIUS, RADIUS)

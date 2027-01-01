@@ -23,6 +23,7 @@ from ..core.models import (
     RollValues,
 )
 from . import constants as C
+from . import quad_pipeline
 from .film_end import cover_film_ends, cover_half_ends
 from .frame_finder import coarse, refine_lr, refine_tb
 from .gap import darkness, gap_widths, is_disputed, refine_pair
@@ -90,6 +91,8 @@ def analyze_photo(path: Path, fmt: FrameFormat = C.FULL) -> list[FrameAnalysis]:
         return [analyze(path)]
     path, size = Path(path), None
     try:
+        if fmt.film:
+            return [quad_pipeline.analyze(path, fmt)]
         gray = encoded_gray(load_rgb(path))
         size = (gray.shape[1], gray.shape[0])
         return _analyze_row(path, gray, fmt)
@@ -99,7 +102,7 @@ def analyze_photo(path: Path, fmt: FrameFormat = C.FULL) -> list[FrameAnalysis]:
     except Exception:
         log.exception("%s 解析に失敗", path.name)
         error = FilmScanError.user_message
-    return [_failed(path, frame_name(path.name, 1), size, error, fmt)]
+    return [_failed(path, path.name if fmt.single else frame_name(path.name, 1), size, error, fmt)]
 
 
 def _analyze_row(path: Path, gray: np.ndarray, fmt: FrameFormat) -> list[FrameAnalysis]:

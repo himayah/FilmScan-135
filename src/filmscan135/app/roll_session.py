@@ -11,10 +11,11 @@ from __future__ import annotations
 import itertools
 import logging
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -35,9 +36,11 @@ from ..imaging.lattice import film_to_px, px_to_film
 from ..imaging.loader import list_images
 from ..imaging.names import frame_name, split_name
 from ..imaging.pipeline import candidates, decide, doubt_overlaps, move_edges
+from ..imaging.quad_pipeline import compute_groups, placed
+from ..imaging.quad_roll import Group
 from ..imaging.render import auto_turns, valid_quad
 from ..imaging.roll import compute_roll
-from .batch import ExportPlan, Frame, output_folder, plan_export, total_turns
+from .batch import ExportPlan, Frame, Workers, decide_quad, output_folder, plan_export, total_turns
 from .sidecar import BLACK, EDGE_MM, GAMMA, WHITE, Item, Sidecar, Source, check_roll
 from .strips import StripStore
 from .undo import History, Values
@@ -54,6 +57,9 @@ _ANYTIME = {"tone", "exclude"}  # 解析中でも変えられる項目
 _numbers = itertools.count(1)
 
 Center = tuple[float, float]
+Corners = tuple[Center, ...]
+Place = Center | Corners  # 手で指定した枠の位置。送り穴のないフィルムでは、四隅
+Roll = RollValues | tuple[Group, ...]  # フォルダで共通の値。送り穴のないフィルムでは、縦横比の組
 
 
 class Category(str, Enum):
@@ -83,9 +89,9 @@ class Stamp:
 
 @dataclass(frozen=True)
 class Settled:
-    roll: RollValues
+    roll: Roll
     auto: dict[str, FrameDecision]
-    placed: dict[str, dict[Center, FrameDecision]]
+    placed: dict[str, dict[Place, FrameDecision]]
 
 
 @dataclass(frozen=True, eq=False)
@@ -95,10 +101,13 @@ class SettleJob:
     session: int
     turn: int
     analyses: tuple[FrameAnalysis, ...]
-    centers: dict[str, Center]
+    centers: dict[str, Place]
     strips: StripStore
+    workers: Callable[[], Workers] | None = None  # 子プロセスの組を作る関数。送り穴のないフィルムの判定に使う。None=使わない
 
     def run(self) -> Settled:
+        if any(a.format and a.format.film for a in self.analyses):
+            return self._run_quads()
         roll = compute_roll(self.analyses)
         auto, placed = {}, {}
         for a in self.analyses:
@@ -108,28 +117,44 @@ class SettleJob:
                 placed[name] = {self.centers[name]: d}
         return Settled(roll, doubt_overlaps(self.analyses, auto), placed)
 
+    def _run_quads(self) -> Settled:
+        known = compute_groups(self.analyses)
+        auto = dict.fromkeys((a.frame_id for a in self.analyses), _BROKEN)
+        if self.workers is None:
+            found = ((a.frame_id, _decide(self.strips, a, known, None)) for a in self.analyses)
+            auto |= {name: d for name, d in found if d}
+        elif not self.strips.closed:
+            closed = SimpleNamespace(is_set=lambda: self.strips.closed)  # フォルダを閉じたら、残りをやめる
+            with self.workers() as w:
+                auto |= {name: d for name, d in w.decide(self.analyses, self.strips, known, closed) if d}
+        made = {a.frame_id: {at: d} for a in self.analyses
+                if (at := self.centers.get(a.frame_id)) and (d := _decide(self.strips, a, known, at))}
+        return Settled(known, auto, made)
+
 
 @dataclass(frozen=True, eq=False)
 class DecideJob:
     """1コマの、手動の位置 center での再判定。ほかの設定には左右されない"""
 
     session: int
-    roll: RollValues
+    roll: Roll
     analysis: FrameAnalysis
-    center: Center
+    center: Place
     strips: StripStore
 
     def run(self) -> FrameDecision | None:
         return _decide(self.strips, self.analysis, self.roll, self.center)
 
 
-def _decide(strips: StripStore, a: FrameAnalysis, roll: RollValues, center: Center | None) -> FrameDecision | None:
+def _decide(strips: StripStore, a: FrameAnalysis, roll: Roll, center: Place | None) -> FrameDecision | None:
     """計算に失敗したら None。メモリ不足など一時的なことがあるので、判定の結果(FAILED)とは区別する。
 
     フォルダを閉じた後も None。結果は使われないので、残りのコマに時間をかけない
     """
     if strips.closed:
         return None
+    if a.format and a.format.film:
+        return decide_quad(a, strips, roll, center)
     try:
         return decide(strips.load(a), roll, FrameSettings(center_px=center))
     except Exception:  # 1コマの失敗で、ほかのコマの処理を止めない
@@ -146,14 +171,27 @@ def _decide(strips: StripStore, a: FrameAnalysis, roll: RollValues, center: Cent
 @dataclass(eq=False)
 class _State:
     path: Path
+    saved_as: str  # 設定ファイルでの名前
     settings: FrameSettings = field(default_factory=FrameSettings)
     source: Source | None = None
     analysis: FrameAnalysis | None = None
     auto: FrameDecision | None = None  # 手動の指定を除いた判定
-    placed: dict[Center, FrameDecision] = field(default_factory=dict)  # 手動の位置ごとの判定。辺の調整は含まない
+    placed: dict[Place, FrameDecision] = field(default_factory=dict)  # 手動の位置ごとの判定。辺の調整は含まない
     decision: FrameDecision | None = None  # 手動の指定を反映した判定。再判定が終わるまでは、前のもの
     pending: bool = False  # 再判定を待っている
     generation: int = 0
+
+    @property
+    def shown(self) -> FrameAnalysis | None:
+        """今の枠の座標に合わせた解析結果"""
+        return self.analysis and placed(self.analysis, self.decision)
+
+    @property
+    def place(self) -> Place | None:
+        """手で指定した枠の位置"""
+        if self.analysis is None or not (self.analysis.format and self.analysis.format.film):
+            return self.settings.center_px
+        return _corners(self.settings.quad_px)
 
 
 class RollSession:
@@ -162,7 +200,7 @@ class RollSession:
         self.folder = Path(folder)
         self.number = next(_numbers)
         self.photos = list_images(self.folder)
-        self.roll: RollValues | None = None
+        self.roll: Roll | None = None
         self.analyzing = False
         self.replaced: list[str] = []  # 前回と違う写真(本体編8.1の source)
         self.unapproved: list[str] = []  # 枠が動いたので、確定を外したコマ
@@ -190,22 +228,28 @@ class RollSession:
     def format(self) -> FrameFormat:
         return C.FORMATS[self.roll_settings.film_format]
 
+    @property
+    def by_quad(self) -> bool:
+        """送り穴のないフィルム。枠は四隅で決まり、コマの並びに沿って動かすことはできない"""
+        return self.format.film is not None
+
     def _new_strips(self) -> StripStore:
         return StripStore(len(self.photos) * (1 if self.format == C.FULL else 2))
 
     def _take_photos(self) -> None:
         """写真1枚に1コマを用意する。ハーフ判で写っているコマの数は、解析するまで分からないので、後で足す(_add_frame)"""
-        for name, f in self._frames.items():
+        for f in self._frames.values():
             if f.settings != _AUTO:
-                self._absent[name] = Item(f.settings, f.source)
+                self._absent[f.saved_as] = Item(f.settings, f.source)
         self._frames = {}
         for p in self.photos:
-            name = p.name if self.format == C.FULL else frame_name(p.name, 1)
+            name = p.name if self.format.single else frame_name(p.name, 1)
             self._frames[name] = self._new_state(name, p)
 
     def _new_state(self, name: str, path: Path) -> _State:
-        item = self._absent.pop(name, None)
-        return _State(path, item.settings, item.source) if item else _State(path)
+        saved_as = f"{name}|{self.format.name}" if self.by_quad else name  # 枠の座標が違うので、通常サイズの設定と混ぜない
+        item = self._absent.pop(saved_as, None)
+        return _State(path, saved_as, item.settings, item.source) if item else _State(path, saved_as)
 
     def _add_frame(self, name: str) -> None:
         """同じ写真の、1つ前の番号のコマの後ろに足す"""
@@ -285,15 +329,16 @@ class RollSession:
         self._dirty = True
         log.warning("%s 前回と違う写真: %s → %s", a.frame_id, before, now)
 
-    def settle_job(self) -> SettleJob:
+    def settle_job(self, workers: Callable[[], Workers] | None = None) -> SettleJob:
         """解析が終わった(中止した)ときに行う計算。中止したら、終わったコマだけで求める。
 
-        中止しても、処理中だったコマの結果は届く。Workers.analyze を最後まで受け取ってから呼ぶこと
+        中止しても、処理中だったコマの結果は届く。Workers.analyze を最後まで受け取ってから呼ぶこと。
+        workers は、時間のかかる判定を任せる子プロセスの組を作る関数
         """
         self._collecting = False
         done = {n: f for n, f in self._frames.items() if f.analysis is not None}
-        centers = {n: f.settings.center_px for n, f in done.items() if f.settings.center_px is not None}
-        return SettleJob(self.number, self._turn, tuple(f.analysis for f in done.values()), centers, self._strips)
+        centers = {n: f.place for n, f in done.items() if f.place is not None}
+        return SettleJob(self.number, self._turn, tuple(f.analysis for f in done.values()), centers, self._strips, workers)
 
     def finish_analysis(self, job: SettleJob, result: Settled) -> bool:
         if job.session != self.number or job.turn != self._turn or not self.analyzing:
@@ -312,6 +357,11 @@ class RollSession:
     def jobs(self, name: str) -> list[DecideJob]:
         """コマを開いたときの計算。今の位置がまだならそれを先に、続けて、まだ判定していない候補を近い順に"""
         f = self._frames[name]
+        if self.by_quad:
+            if not self.ready or not self._decidable(f):
+                return []
+            places = [f.place] if f.place is not None and (f.pending or f.decision is _BROKEN) else []
+            return [self._job(f, q) for q in dict.fromkeys((*places, *f.auto.others)) if q not in f.placed]
         if not self._movable(f):
             return []
         here = self._position(f)
@@ -322,9 +372,9 @@ class RollSession:
 
     def pending_jobs(self) -> list[DecideJob]:
         """再判定を待っているコマの計算。操作や「元に戻す」の後に頼む"""
-        return [self._job(f, f.settings.center_px) for f in self._frames.values() if f.pending]
+        return [self._job(f, f.place) for f in self._frames.values() if f.pending]
 
-    def _job(self, f: _State, center: Center) -> DecideJob:
+    def _job(self, f: _State, center: Place) -> DecideJob:
         return DecideJob(self.number, self.roll, f.analysis, center, self._strips)
 
     def finish_decision(self, job: DecideJob, d: FrameDecision | None) -> bool:
@@ -337,7 +387,7 @@ class RollSession:
         f = self._frames[job.analysis.frame_id]
         if d is not None:
             f.placed[job.center] = d
-        if f.settings.center_px == job.center and (f.pending or d is not None and f.decision is _BROKEN):
+        if f.place == job.center and (f.pending or d is not None and f.decision is _BROKEN):
             f.generation += 1
             self._refresh(job.analysis.frame_id, failed=d is None)
         return True
@@ -347,7 +397,7 @@ class RollSession:
         f = self._frames[name]
         if f.auto is None:
             return
-        center = f.settings.center_px
+        center = f.place
         found = f.auto if center is None or not self._decidable(f) else f.placed.get(center)
         f.pending = found is None and not failed
         if f.pending:
@@ -390,13 +440,14 @@ class RollSession:
         return self._frames[name].settings
 
     def analysis(self, name: str) -> FrameAnalysis | None:
-        """帯(strip)は持たないことがある"""
-        return self._frames[name].analysis
+        """帯(strip)は持たないことがある。送り穴のないフィルムでは、座標が今の枠のものになる"""
+        return self._frames[name].shown
 
     def frame(self, name: str) -> Frame | None:
         """解析と判定と設定。ロール値が決まるまでと、解析していないコマは None。
 
-        設定は、今使えるものだけにする: 確かめられない確定は外し、枠が見つかるコマの四隅は除く
+        設定は、今使えるものだけにする: 確かめられない確定は外し、枠が見つかるコマの四隅は除く(送り穴のないフィルムの
+        四隅は、枠に反映してある)
         """
         f = self._frames[name]
         if not self.ready or f.auto is None:
@@ -404,9 +455,9 @@ class RollSession:
         s = f.settings
         if s.approved and not _is_approved(f):
             s = replace(s, **_UNAPPROVE)
-        if f.auto.box is not None and s.quad_px is not None:
+        if s.quad_px is not None and (self.by_quad or f.auto.box is not None):
             s = replace(s, quad_px=None)
-        return Frame(f.analysis, f.auto, f.decision, s)
+        return Frame(f.shown, f.auto, f.decision, s)
 
     def box(self, name: str) -> FrameBox | None:
         """表示する枠。ロール値が決まるまでは、単独判定の仮の枠"""
@@ -437,9 +488,14 @@ class RollSession:
         # 確定を確かめられないコマと、動かした先の判定に失敗して枠がないコマも、要確認にする
         if s.approved or f.decision.box is None or f.auto.confidence in (Confidence.FAILED, Confidence.REVIEW):
             return Category.REVIEW
-        if s.center_px is not None or s.edge_offset_mm:
+        if self.is_moved(name):
             return Category.MANUAL
         return Category.ESTIMATED if f.auto.confidence is Confidence.ESTIMATED else Category.AUTO
+
+    def is_moved(self, name: str) -> bool:
+        """手で枠を決めた、または辺を動かした"""
+        f = self._frames[name]
+        return f.place is not None or bool(f.settings.edge_offset_mm)
 
     def counts(self) -> Counter[Category]:
         return Counter(map(self.category, self._frames))
@@ -466,20 +522,31 @@ class RollSession:
         d = f.placed.get(_center_px(f.analysis, u)) if self._movable(f) else None
         return d and d.box
 
+    def can_step(self, name: str) -> bool:
+        """隣の位置か、次の候補へ動かせる"""
+        f = self._frames[name]
+        return self.ready and f.auto is not None and bool(f.auto.others) if self.by_quad else self._movable(f)
+
+    def can_edit(self, name: str) -> bool:
+        """辺を動かせる"""
+        f = self._frames[name]
+        return self.ready and f.auto is not None and self._decidable(f) and not f.pending and f.decision.box is not None
+
     def can_approve(self, name: str) -> bool:
         """「この枠で確定」を押せる。再判定が終わるまでは押せない"""
         f = self._frames[name]
         if self.category(name) not in (Category.REVIEW, Category.ESTIMATED, Category.MANUAL) or f.pending:
             return False
-        return f.decision.box is not None or f.auto.box is None and valid_quad(f.settings.quad_px)
+        return f.decision.box is not None or not self.by_quad and f.auto.box is None and valid_quad(f.settings.quad_px)
 
     @staticmethod
     def _decidable(f: _State) -> bool:
         """位置を指定して判定できる"""
-        return f.auto is not None and f.auto is not _BROKEN and f.analysis.map is not None
+        return f.auto is not None and f.auto is not _BROKEN and (f.analysis.map is not None or f.analysis.focal is not None)
 
     def _movable(self, f: _State) -> bool:
-        return self.ready and self._decidable(f)
+        """コマの並びに沿って動かせる"""
+        return self.ready and not self.by_quad and self._decidable(f)
 
     @staticmethod
     def _position(f: _State) -> float:
@@ -504,8 +571,10 @@ class RollSession:
         return self._change({name: {"center_px": center, "edge_offset_mm": {}, **_UNAPPROVE}}, gesture)
 
     def step(self, name: str, direction: int) -> bool:
-        """隣の候補へ動かす。direction は、フィルム座標で +1=右、-1=左"""
+        """隣の候補へ動かす。direction は、フィルム座標で +1=右、-1=左。送り穴のないフィルムでは、+1=次の候補、-1=前の候補"""
         f = self._frames[name]
+        if self.by_quad:
+            return self.can_step(name) and self._step_quad(name, direction)
         if not self._movable(f):
             return False
         here = self._position(f)
@@ -514,12 +583,22 @@ class RollSession:
         ahead = [u for u in self.candidates(name) if (u - here) * direction > apart]
         return bool(ahead) and self.move(name, min(ahead, key=lambda u: abs(u - here)))
 
+    def _step_quad(self, name: str, direction: int) -> bool:
+        """自動の枠(0番)と、ほかの候補を順に。手で置いた四隅からは、次が1番の候補、前が自動の枠"""
+        f = self._frames[name]
+        places = [None, *f.auto.others]
+        i = places.index(f.place) + direction if f.place in places else max(direction, 0)
+        if not 0 <= i < len(places):
+            return False
+        quad = places[i] and list(places[i])
+        return self._change({name: {"quad_px": quad, "edge_offset_mm": {}, **_UNAPPROVE}})
+
     def set_edge(self, name: str, side: str, mm: float, gesture: object = None) -> bool:
         """辺 side("L"、"R"、"T"、"B")を、検出した位置から mm だけ動かす"""
         f = self._frames[name]
         if side not in ("L", "R", "T", "B"):
             raise ValueError(f"side: {side}")
-        if not self._movable(f) or f.pending or f.decision.box is None or not np.isfinite(mm):
+        if not self.can_edit(name) or not np.isfinite(mm):
             return False
         mm = round(float(np.clip(mm, -EDGE_MM, EDGE_MM)), 3)
         offsets = {k: v for k, v in (f.settings.edge_offset_mm | {side: mm}).items() if v}
@@ -528,17 +607,20 @@ class RollSession:
         return self._change({name: {"edge_offset_mm": offsets, **_UNAPPROVE}}, gesture)
 
     def set_quad(self, name: str, quad: Sequence[tuple[float, float]], gesture: object = None) -> bool:
-        """送り穴が見つからないコマの四隅。元画像の座標で、見た目の左上から時計回り。ねじれていても受け取るが、確定はできない"""
+        """四隅。元画像の座標で、見た目の左上から時計回り。ねじれていても受け取るが、確定はできない。
+
+        送り穴のあるフィルムでは、送り穴が見つからないコマだけで使える。送り穴のないフィルムでは、どのコマでも使え、近くの縁に合わせる
+        """
         f = self._frames[name]
         q = np.asarray(quad, float)
         if q.shape != (4, 2) or not np.isfinite(q).all():
             raise ValueError(f"quad: {quad}")
-        if not self.ready or f.auto is None or f.auto.box is not None or f.analysis.size is None:
+        if not self.ready or f.auto is None or f.analysis.size is None or not self.by_quad and f.auto.box is not None:
             return False
         points = [_rounded(p) for p in q]
         if points == f.settings.quad_px:
             return False
-        return self._change({name: {"quad_px": points, **_UNAPPROVE}}, gesture)
+        return self._change({name: {"quad_px": points, "edge_offset_mm": {}, **_UNAPPROVE}}, gesture)
 
     def approve(self, name: str) -> bool:
         """この枠で確定"""
@@ -546,7 +628,7 @@ class RollSession:
             return False
         f = self._frames[name]
         box = f.decision.box
-        edges = box and [_rounded(p) for p in film_to_px(f.analysis.map, _edge_middles(box))]
+        edges = box and [_rounded(p) for p in film_to_px(f.shown.map, _edge_middles(box))]
         return self._change({name: {"approved": True, "approved_edges_px": edges}})
 
     def reset(self, name: str) -> bool:
@@ -583,7 +665,7 @@ class RollSession:
     @property
     def can_tone_all(self) -> bool:
         """全コマがそろっている。ハーフ判では、写真を解析するまでコマの数が分からず、後から足したコマに効かない"""
-        return self.format == C.FULL or not self.not_analyzed
+        return self.format.single or not self.not_analyzed
 
     def tone_to_all(self, name: str) -> bool:
         """明るさを、全コマに適用"""
@@ -684,7 +766,7 @@ class RollSession:
         """
         if not self.needs_save:
             return
-        items = {n: Item(f.settings, f.source) for n, f in self._frames.items() if f.settings != _AUTO}
+        items = {f.saved_as: Item(f.settings, f.source) for f in self._frames.values() if f.settings != _AUTO}
         self._sidecar.save(self.roll_settings, items | self._absent)
         self._dirty = False
 
@@ -701,6 +783,10 @@ def _center_px(a: FrameAnalysis, u: float) -> Center:
     return _rounded(film_to_px(a.map, [(u, C.ROW_GAP / 2)])[0])
 
 
+def _corners(quad: Sequence[Center] | None) -> Corners | None:
+    return None if quad is None else tuple((float(x), float(y)) for x, y in quad)
+
+
 def _edge_middles(b: FrameBox) -> list[tuple[float, float]]:
     """四辺(L、R、T、B)の中央 (u, v)"""
     u, v = b.center, (b.top.mid + b.bottom.mid) / 2
@@ -715,7 +801,8 @@ def _is_approved(f: _State) -> bool:
     s = f.settings
     if not s.approved or f.decision.box is not None:  # 枠があるコマの確定は、_refresh で確かめてある
         return s.approved
-    return s.approved_edges_px is None and f.auto.box is None and valid_quad(s.quad_px)  # 四隅を指定して確定したコマ
+    by_quad = f.analysis.format is not None and f.analysis.format.film
+    return s.approved_edges_px is None and not by_quad and f.auto.box is None and valid_quad(s.quad_px)  # 四隅を指定して確定したコマ
 
 
 def _still_approved(f: _State) -> bool:
@@ -723,6 +810,6 @@ def _still_approved(f: _State) -> bool:
     saved, box = f.settings.approved_edges_px, f.decision.box
     if saved is None:
         return False
-    was, now = px_to_film(f.analysis.map, saved), np.array(_edge_middles(box))
+    was, now = px_to_film(f.shown.map, saved), np.array(_edge_middles(box))
     d = np.abs(was - now)
     return bool(max(d[0, 0], d[1, 0], d[2, 1], d[3, 1]) < MOVED_MM)

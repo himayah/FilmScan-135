@@ -30,7 +30,7 @@ from filmscan135.gui.frame_delegate import names_in
 from filmscan135.gui.frame_list import FILTERS
 from filmscan135.gui.memory import Memory
 from filmscan135.imaging import constants as C
-from filmscan135.imaging import pipeline
+from filmscan135.imaging import pipeline, quad_roll
 from filmscan135.imaging.loader import load_rgb
 
 pytestmark = [pytest.mark.usefixtures("local_data", "raised")]
@@ -1191,7 +1191,9 @@ def test_no_dragging_where_it_does_not_help(reasons):
 
 
 def test_every_reason_has_words():
-    reasons = {v for k, v in vars(pipeline).items() if k.isupper() and isinstance(v, str)}
+    names = ("WEAK_EDGE", "CLOSE_SECOND", "NO_MATCH", "LINE_GOES_ON", "TWO_FRAMES", "BAD_WIDTH", "FILM_OUTLINE", "AT_CUT", "UNEVEN",
+             "BENT_EDGE", "OFF_CENTER", "SKEWED")  # 送り穴のないフィルム。同じファイルに、判型の名前などの文字列もある
+    reasons = {v for k, v in vars(pipeline).items() if k.isupper() and isinstance(v, str)} | {getattr(quad_roll, n) for n in names}
     assert reasons == set(strings.REASONS)
 
 

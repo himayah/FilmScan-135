@@ -97,6 +97,12 @@ class FakeWorkers:
             for a in found if isinstance(found, list) else [found]:  # ハーフ判では、1枚に何コマもある
                 yield replace(a, path=p)
 
+    def decide(self, analyses, strips, known, cancel=None):
+        for a in analyses:
+            if cancel is not None and cancel.is_set():
+                return
+            yield a.frame_id, batch.decide_quad(a, strips, known)
+
     def export(self, jobs, settings, cancel):
         batch._stop = cancel
         for job in jobs:

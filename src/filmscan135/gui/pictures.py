@@ -21,10 +21,11 @@ from PySide6.QtGui import QImage, QPixmap
 
 from ..app.batch import free_memory_gb, worker_count
 from ..app.roll_session import RollSession, Stamp
-from ..core.models import DisplayStrip, FrameAnalysis, FrameBox, ToneParams
+from ..core.models import DisplayStrip, FilmMap, FrameAnalysis, FrameBox, ToneParams
 from ..imaging import constants as C
 from ..imaging.loader import load_rgb
 from ..imaging.render import finish, make_display_strip, render_preview, render_quad, rough_positive, shrink_strip, valid_quad
+from ..imaging.strip import rim
 from ..imaging.tone import measure_tone
 from .workers import Pool
 
@@ -69,7 +70,7 @@ class _Picture:
 @dataclass(frozen=True, eq=False)
 class _Made:
     strip: DisplayStrip | None  # None=縮めた帯だけで足りた
-    tone: tuple[FrameBox, ToneParams] | None = None
+    tone: tuple[FrameBox, ToneParams, FilmMap] | None = None
     img: np.ndarray | None = None
     small: DisplayStrip | None = None
 
@@ -86,13 +87,14 @@ class Pictures(QObject):
         self._session: RollSession | None = None
         self._current: str | None = None
         self._size = PREVIEW[0]
+        self.corners = False  # 送り穴のないフィルムで、四隅を指定する画面を開いている
         self._forget()
 
     def _forget(self) -> None:
         self._strips: OrderedDict[str, DisplayStrip] = OrderedDict()
         self._smalls: dict[str, DisplayStrip] = {}  # 縮めた帯。サムネイルを、写真を読まずに描き直す
         self._photos: OrderedDict[str, np.ndarray] = OrderedDict()
-        self._tones: dict[str, tuple[FrameBox, ToneParams]] = {}
+        self._tones: dict[str, tuple[FrameBox, ToneParams, FilmMap]] = {}
         self._previews: OrderedDict[str, _Picture] = OrderedDict()
         self._thumbs: dict[str, _Picture] = {}
         self._pixmaps: dict[tuple[str, str], tuple[tuple, QPixmap]] = {}
@@ -108,7 +110,7 @@ class Pictures(QObject):
 
     def reset(self, session: RollSession | None) -> None:
         """フォルダを開いた、または解析し直す"""
-        self._session, self._current = session, None
+        self._session, self._current, self.corners = session, None, False
         self._forget()
         cpus = os.cpu_count() or 1
         self._back.set_threads(min(3, max(1, cpus // 2), worker_count(free_memory_gb(), cpus)))
@@ -167,13 +169,11 @@ class Pictures(QObject):
         name, s = self._current, self._session
         if name is None or name in self._front_busy or name in self._broken or (a := s.analysis(name)) is None:
             return None
-        if self.is_photo(name):
-            if a.size is None or name in self._photos:
-                return None
+        if self.wants_photo(name) and a.size is not None and name not in self._photos:
             return name, lambda: _shrink(load_rgb(a.path), PHOTO), lambda x: self._take_photo(name, x), lambda: self._fail(name)
-        if a.map is None:
+        if self.is_photo(name) or a.map is None or s.by_quad and s.is_pending(name):
             return None
-        if name not in self._strips:
+        if self.strip(name) is None:
             return name, lambda: _Made(make_display_strip(a.path, a)), lambda m: self._take(name, m), lambda: self._fail(name)
         return None if self._preview_current(name) else self._preview_task(name)
 
@@ -210,19 +210,21 @@ class Pictures(QObject):
     def _render(self, name: str, box: FrameBox, size: int) -> Callable[[], _Made]:
         """帯 → 階調 → 仕上がり。もうあるものは作らない。サムネイル(THUMB)は、いつも縮めた帯から描く"""
         s = self._session
-        a, strip, known = s.analysis(name), self._strips.get(name), self._tones.get(name)
+        a, strip, known = s.analysis(name), self.strip(name), self._tones.get(name)
         kept = self._smalls.get(name)
-        tone, perforation = s.settings(name).tone, s.roll_settings.include_perforation
+        if kept is not None and kept.map is not a.map:
+            kept = None
+        tone, perforation = s.settings(name).tone, rim(a, s.roll_settings.include_perforation)
 
         def work() -> _Made:
-            p = known[1] if known and known[0] == box else None
+            p = known[1] if known and known[0] == box and known[2] is a.map else None
             d = strip
             if d is None and not (size == THUMB and kept and p):
                 d = make_display_strip(a.path, a)
             p = p or measure_tone(d, box)
             small = kept or shrink_strip(d)
             img = render_preview(small if size == THUMB else d, box, p, tone, perforation, size)
-            return _Made(d, (box, p), _to_8bit(img), small)
+            return _Made(d, (box, p, a.map), _to_8bit(img), small)
 
         return work
 
@@ -248,7 +250,7 @@ class Pictures(QObject):
         quad, tone = s.settings(name).quad_px, s.settings(name).tone
 
         def work() -> np.ndarray:
-            if quad is not None and valid_quad(quad):
+            if quad is not None and not s.by_quad and valid_quad(quad):
                 scale = THUMB / max(np.ptp(np.array(quad), 0))
                 return _to_8bit(render_quad(a.path, quad, tone, scale, (a.format or C.FULL).quad_aspect))
             return _shrink(load_rgb(a.path), THUMB)
@@ -260,12 +262,14 @@ class Pictures(QObject):
     def _learn(self, name: str, m: _Made) -> None:
         if m.tone:
             self._tones[name] = m.tone
-        if m.small and len(self._smalls) < SMALLS:
+        if m.small and (name in self._smalls or len(self._smalls) < SMALLS):
             self._smalls[name] = m.small
 
     def _take(self, name: str, m: _Made) -> None:
         self._learn(name, m)
-        if name in self._strips:
+        if m.strip is None or m.strip.map is not self._session.analysis(name).map:  # 計算している間に、四角形が変わった
+            return
+        if self.strip(name) is not None:
             return
         self._strips[name] = m.strip
         while len(self._strips) > STRIPS:
@@ -311,10 +315,18 @@ class Pictures(QObject):
     def is_photo(self, name: str) -> bool:
         """帯ではなく、元の写真を見せるコマ(枠を自動で決められなかった)"""
         frame, a = self._session.frame(name), self._session.analysis(name)
+        if self._session.by_quad:  # 四隅を指定すれば、枠ができる
+            return a is not None and self._session.box(name) is None
         return frame.auto.box is None if frame else a is not None and a.map is None
 
+    def wants_photo(self, name: str) -> bool:
+        """四隅を指定する画面を見せるコマ"""
+        return self.is_photo(name) or self.corners and name == self._current and self._session.by_quad
+
     def strip(self, name: str) -> DisplayStrip | None:
-        return self._strips.get(name)
+        """今の枠の座標の帯。送り穴のないフィルムでは、四角形が変わると使えなくなる"""
+        d, a = self._strips.get(name), self._session.analysis(name)
+        return d if d is not None and a is not None and d.map is a.map else None
 
     def photo(self, name: str) -> np.ndarray | None:
         return self._photos.get(name)
@@ -360,7 +372,7 @@ class Pictures(QObject):
 
     def _prepared(self, name: str) -> bool:
         """先読みが済んだ。作れなかったコマも含む(含めないと、読めない写真を際限なく読み直す)。開けば、もう一度試す"""
-        return self._preview_current(name) and (name in self._strips or self._previews[name].img is None)
+        return self._preview_current(name) and (self.strip(name) is not None or self._previews[name].img is None)
 
     def _thumb_current(self, name: str) -> bool:
         p = self._thumbs.get(name)

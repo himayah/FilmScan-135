@@ -239,7 +239,7 @@ class MainWindow(QMainWindow):
         self.undo_action.setEnabled(opened and s.can_undo)
         self.redo_action.setEnabled(opened and s.can_redo)
         self.progress.setVisible(busy)
-        self.stop.setVisible(busy)
+        self.stop.setVisible(busy and not (opened and c.deciding))
         self.stop.setEnabled(not c.stopping)
         self.resume.setVisible(opened and not busy and bool(s.not_analyzed))
         self.count.setText(self._count_text() if opened else "")
@@ -255,6 +255,8 @@ class MainWindow(QMainWindow):
     def _count_text(self) -> str:
         c, s = self.controller, self.controller.session
         done, total = c.progress
+        if c.deciding:
+            return strings.DECIDING
         if s.analyzing:
             return "中止しています…" if c.stopping else f"解析しています {done} / {total}"
         counts = s.counts()

@@ -13,7 +13,7 @@ import numpy as np
 from ..core.models import DisplayStrip, FrameBox, ToneParams, ToneSettings
 from . import constants as C
 from .loader import Luma
-from .strip import V0, cut_size, frame_uv, read_strip, spread
+from .strip import cut_size, frame_uv, read_strip, spread
 
 _S = C.STRIP_PPM
 LN10 = float(np.log(10))
@@ -50,6 +50,8 @@ def base_level(p: ToneParams, u: np.ndarray, v: np.ndarray) -> np.ndarray:
 
 def _base_samples(d: DisplayStrip, box: FrameBox) -> np.ndarray:
     """コマを囲む未露光部(左右のコマ間と、孔の間の余白)の (u, v, 明るさ)"""
+    if not d.holes:
+        return _quad_samples(d, box)
     left, right = box.left.mid, box.right.mid
     near, far = C.SIDE_GAP
     areas = []
@@ -66,13 +68,35 @@ def _base_samples(d: DisplayStrip, box: FrameBox) -> np.ndarray:
         if ua < lo or ub > hi:  # 切り口の外の透過光は、未露光部ではない
             continue
         i0, i1 = (int(round((u - d.u0) * _S)) for u in (ua, ub))
-        j0, j1 = (int(round((v - V0) * _S)) for v in (va, vb))
+        j0, j1 = (int(round((v - d.v0) * _S)) for v in (va, vb))
         if i0 < 0 or i1 >= d.ln_lum.shape[1]:
             continue
         x = d.ln_lum[j0:j1, i0:i1]
         if x.min() > C.SAMPLE_MIN:
             found.append(((ua + ub) / 2, (va + vb) / 2, float(np.median(x))))
     return np.array(found).reshape(-1, 3)
+
+
+def _quad_samples(d: DisplayStrip, box: FrameBox) -> np.ndarray:
+    """送り穴のないフィルムの未露光部。四辺のすぐ外を、辺に沿って1単位ごとに測る"""
+    a = np.linspace(*C.QUAD_BASE, 7)
+    across, along = (box.left.pos, box.right.pos), (box.top.pos, box.bottom.pos)
+    sides = []
+    for e, sign, (lo, hi), upright in ((box.left, -1, along, True), (box.right, 1, along, True),
+                                       (box.top, -1, across, False), (box.bottom, 1, across, False)):
+        n = max(int(hi - lo) - 1, 1)
+        s = lo + 0.5 + (hi - lo - 1) * (np.arange(n * 8) + 0.5) / (n * 8)  # 角の0.5単位は使わない
+        at = e.at((2 * s - lo - hi) / (hi - lo))[:, None] + sign * a
+        s = np.repeat(s[:, None], len(a), 1)
+        u, v = (at, s) if upright else (s, at)
+        x = read_strip(d, u.astype(np.float32), v.astype(np.float32)).reshape(n, -1)
+        ok = x.min(1) > C.SAMPLE_MIN
+        sides.append(np.stack([u.reshape(n, -1).mean(1), v.reshape(n, -1).mean(1), np.median(x, 1)], 1)[ok])
+    sides = [q for q in sides if len(q)]
+    if not sides:
+        return np.empty((0, 3))
+    level = np.median([np.median(q[:, 2]) for q in sides])
+    return np.concatenate([q for q in sides if np.median(q[:, 2]) <= level + C.QUAD_BASE_OVER])
 
 
 def _fit_base(d: DisplayStrip, box: FrameBox) -> tuple[tuple[float, ...], float, float] | None:

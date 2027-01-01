@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QApplication, QSizePolicy, QSplitter, QVBoxLayout,
 
 from ..app.roll_session import Category
 from ..imaging.strip import cut_size
-from . import theme
+from . import strings, theme
 from .controller import Controller, FrameView, Show
 from .frame_list import FrameList
 from .parts import button, label, pane, row
@@ -38,7 +38,8 @@ class FramePage(QSplitter):
         self.strip.edge_moved.connect(controller.move_edge)
         self.quad.changed.connect(controller.set_quad)
         legend = QWidget()
-        legend.setLayout(row(label("Shift+ドラッグで自由に動かせます", "sub"), label(LEGEND, "sub"), spacing=24))
+        self.how = label(strings.LEGEND_MOVE, "sub")
+        legend.setLayout(row(self.how, label(LEGEND, "sub"), spacing=24))
         self.images = QSplitter(Qt.Orientation.Vertical)
         self.images.addWidget(pane(label("ネガ(傾きと反りを補正したもの)", "sub"), self.strip,
                                    legend))
@@ -50,8 +51,9 @@ class FramePage(QSplitter):
         self.name, self.badge, self.text = label("", "name"), label(), label("", "sub", wrap=True)
         self.text.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.text.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self.before = button("◀ 前の位置", lambda: controller.step(-1), tip="← となりの、ありうる位置へ動かす")
-        self.after = button("次の位置 ▶", lambda: controller.step(1), tip="→ となりの、ありうる位置へ動かす")
+        self.before, self.after = (button(text, lambda d=d: controller.step(d), tip=tip)
+                                   for d, (text, tip) in zip((-1, 1), strings.STEP_SPOTS))
+        self.corners = button(strings.CORNERS, self._toggle_corners, tip=strings.CORNERS_TIP)
         self.approve = button("この枠で確定", controller.approve, "primary", "Enter")
         words = QVBoxLayout()
         words.setSpacing(1)
@@ -59,7 +61,7 @@ class FramePage(QSplitter):
         words.addWidget(self.text, 1)
         bar = QWidget(objectName="bar")
         bar.setMinimumHeight(94)
-        bar.setLayout(row(words, self.before, self.after, self.approve, margins=(14, 8, 14, 8)))
+        bar.setLayout(row(words, self.corners, self.before, self.after, self.approve, margins=(14, 8, 14, 8)))
         bar.layout().setStretch(0, 1)
 
         middle = QWidget()
@@ -114,12 +116,21 @@ class FramePage(QSplitter):
         self.name.setText(v.title)
         self.badge.setText(f"<span style='color:{color};font-weight:600'>{f'{mark} {v.label}'.strip()}</span>")
         self.text.setText(v.text)
-        for b in (self.before, self.after):
-            b.setVisible(v.show is not Show.PHOTO)
-            b.setEnabled(v.position is not None)
+        self.how.setText(strings.LEGEND_EDGE if v.by_quad else strings.LEGEND_MOVE)
+        for b, (text, tip) in zip((self.before, self.after), strings.STEP_QUADS if v.by_quad else strings.STEP_SPOTS):
+            b.setText(text)
+            b.setToolTip(tip)
+            b.setVisible(v.by_quad or v.show is not Show.PHOTO)
+            b.setEnabled(v.can_step)
+        self.corners.setVisible(v.by_quad)
+        self.corners.setEnabled(v.box is not None and v.can_rotate)
+        self.corners.setText(strings.CORNERS_DONE if v.show is Show.PHOTO else strings.CORNERS)
         self.approve.setEnabled(v.can_approve)
         self.side.show_frame(v)
         self._request_size()
+
+    def _toggle_corners(self) -> None:
+        self._controller.set_corners(self._view is not None and self._view.show is not Show.PHOTO)
 
     def _waiting(self, v: FrameView, what: str) -> str:
         """画像がないときの文言"""

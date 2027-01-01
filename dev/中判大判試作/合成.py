@@ -267,7 +267,7 @@ def film_of(row) -> str:
 def _see(job):
     folder, row = job
     cv2.setNumThreads(1)
-    from 四辺検出 import first, shrink
+    from filmscan135.imaging.quad_finder import first, shrink
     from 評価 import focal
     g = cv2.imdecode(np.fromfile(folder / f"{row['name']}.jpg", np.uint8), 0)
     small, k = shrink(g)
@@ -277,8 +277,8 @@ def _see(job):
 def _choose(job):
     folder, row, (small, k, found), known = job
     cv2.setNumThreads(1)
-    from フォルダ import is_auto, second
-    from 四辺検出 import finish
+    from filmscan135.imaging.quad_roll import is_auto, second
+    from filmscan135.imaging.quad_finder import finish
     from 評価 import focal
     c = second(small, found, focal(SIZE) * k, known, film_of(row))
     if not c:
@@ -290,7 +290,7 @@ def _choose(job):
 
 
 def main(folder: Path, what: list[str]) -> None:
-    from フォルダ import groups
+    from filmscan135.imaging.quad_roll import groups
     out = folder / f"合成{SEED or ''}"
     out.mkdir(exist_ok=True)
     names = [n for n in ROLLS if n in what] or list(ROLLS)
@@ -316,7 +316,7 @@ def main(folder: Path, what: list[str]) -> None:
         s = [(r, d) for r, d in zip(rows, done) if r["roll"] == n]
         good, auto, ends, other = (np.array(z) for z in ([d[1] <= 0.3 for _, d in s], [not d[4] for _, d in s], [d[2] > 0.3 for _, d in s], [d[3] <= 0.3 for _, d in s]))
         total.update({"枚": len(s), "正しい": int(good.sum()), "端までも0.3以内": int((good & ~ends).sum()), "自動": int(auto.sum()), "自動の誤り": int((auto & ~good).sum()), "自動で端が0.3超": int((auto & good & ends).sum())})
-        print(f"{n} {len(s)}枚 ≤0.3 {good.mean():.0%} 隣のコマ {other.sum()} 自動 {auto.sum()} うち誤り {(auto & ~good).sum()}  組 {[(round(a, 3), c) for a, c in known[n]]}")
+        print(f"{n} {len(s)}枚 ≤0.3 {good.mean():.0%} 隣のコマ {other.sum()} 自動 {auto.sum()} うち誤り {(auto & ~good).sum()}  組 {[(round(a, 3), c) for a, c, *_ in known[n]]}")
         for (r, d), g, a, e in zip(s, good, auto, ends):
             if not g or a and e:
                 print(f"     {'★自動 ' if a else ''}{r['name']} {r['size']} ずれ{d[1]:.2f} 端まで{d[2]:.2f} 隣とのずれ{d[3]:.2f} 差{d[0].margin:.2f} 比{d[0].aspect:.3f} {'・'.join(d[4])}" if d[0] else f"     {r['name']} なし")

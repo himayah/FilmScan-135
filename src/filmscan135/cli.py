@@ -14,6 +14,7 @@ import signal
 import sys
 import time
 from collections import Counter
+from contextlib import nullcontext
 from pathlib import Path
 from threading import Event
 
@@ -23,10 +24,11 @@ from .app.roll_session import SettleJob
 from .app.sidecar import Sidecar
 from .app.strips import StripStore, clean_cache
 from .core.exceptions import FilmScanError
-from .core.models import Confidence, RollSettings
-from .imaging.constants import FORMATS, FULL, HALF
+from .core.models import Confidence, FrameFormat, RollSettings
+from .imaging.constants import BROWNIE, FULL, HALF, SHEET
 from .imaging.loader import list_images
 from .imaging.names import split_name
+from .imaging.quad_pipeline import placed
 from .imaging.roll import mixed_film
 from .imaging.saver import EXTENSIONS, ON_CONFLICT
 
@@ -50,14 +52,19 @@ def _jobs(text: str) -> int:
 
 
 def _parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="filmscan135-cli", description="135白黒ネガの写真から、ポジ画像を作る")
+    ap = argparse.ArgumentParser(prog="filmscan135-cli", description="白黒ネガの写真から、ポジ画像を作る")
     ap.add_argument("folder", type=Path, help="写真のフォルダ。1つのフォルダを1本のフィルムとして扱う。サブフォルダは読まない")
     ap.add_argument("--out", type=Path, help="書き出し先(既定は、写真のフォルダの中の positive)")
     ap.add_argument("--format", choices=EXTENSIONS, default="jpeg", help="jpeg=8bit、tiff=16bit(既定は jpeg)")
     ap.add_argument("--quality", type=_quality, default=94, help="JPEGの品質(既定は 94)")
-    ap.add_argument("--half", action="store_true", help="ハーフ判(18×24mm)のフィルム。1枚の写真に全体が写っているコマを、すべて切り出す")
+    film = ap.add_mutually_exclusive_group()
+    film.add_argument("--half", action="store_const", dest="film", const=HALF, default=FULL,
+                      help="ハーフ判(18×24mm)のフィルム。1枚の写真に全体が写っているコマを、すべて切り出す")
+    film.add_argument("--120", action="store_const", dest="film", const=BROWNIE,
+                      help="ブローニーのフィルム。1枚の写真に1コマ。大きさ(6x4.5〜6x12)は自動で決まる。実物の写真では確かめていない")
+    film.add_argument("--4x5", action="store_const", dest="film", const=SHEET, help="4x5のシートフィルム。実物の写真では確かめていない")
     ap.add_argument("--mirror", action="store_true", help="裏返しに写したフィルム。左右を反転する")
-    ap.add_argument("--perforation", action="store_true", help="パーフォレーション(送り穴)まで含めて切り出す")
+    ap.add_argument("--perforation", action="store_true", help="パーフォレーション(送り穴)まで含めて切り出す。--120 と --4x5 では、フィルムの縁まで")
     ap.add_argument("--on-conflict", choices=ON_CONFLICT, default="suffix",
                     help="同じ名前のファイルがあるとき。suffix=番号を付ける(既定)、overwrite=上書き、skip=書き出さない")
     ap.add_argument("--include-unreviewed", action="store_true", help="要確認のコマも書き出す。付けなければ除く")
@@ -87,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
         ap.error(f"フォルダがありません: {o.folder}")
     settings = RollSettings(include_perforation=o.perforation, mirror=o.mirror, output_dir=o.out,
                             output_format=o.format, jpeg_quality=o.quality, on_conflict=o.on_conflict, contact_sheet=o.contact_sheet,
-                            film_format=(HALF if o.half else FULL).name)
+                            film_format=o.film.name)
     try:
         out = output_folder(o.folder, settings)
     except ValueError as ex:
@@ -100,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
     previous = signal.signal(signal.SIGINT, lambda *_: cancel.set())
     with logging_to_file():
         clean_cache()
-        strips = StripStore(len(photos) * (2 if o.half else 1))
+        strips = StripStore(len(photos) * (1 if o.film == FULL else 2))
         try:
             return _run(o, photos, settings, out, cancel, strips)
         except FilmScanError as ex:
@@ -123,7 +130,7 @@ def _run(o: argparse.Namespace, photos: list[Path], settings: RollSettings, out:
         if Sidecar(o.folder).exists():
             print("画面で決めた設定(裏返し、確定、書き出さない、など)は使いません。必要なものは引数で指定してください")
         found: dict[str, list] = {}
-        for a in workers.analyze(photos, cancel, FORMATS[settings.film_format]):
+        for a in workers.analyze(photos, cancel, o.film):
             done = len(found)
             found.setdefault(a.path.name, []).append(strips.put(a))
             if len(found) > done:  # 数えるのは写真。同じ写真の2コマ目では、行を出し直さない
@@ -131,8 +138,8 @@ def _run(o: argparse.Namespace, photos: list[Path], settings: RollSettings, out:
         if cancel.is_set():
             print("中止しました。書き出したファイルはありません")
             return 1
-        frames, roll = _decide([a for p in photos for a in found[p.name]], strips)
-        _report(frames, roll)
+        frames, roll = _decide([a for p in photos for a in found[p.name]], strips, workers)
+        _report(frames, roll, o.film)
         plan = plan_export(o.folder, photos, frames, settings, include_unreviewed=o.include_unreviewed)
         sheet = ContactSheet(o.folder, plan.jobs, settings)
         results = []
@@ -162,19 +169,23 @@ def _run(o: argparse.Namespace, photos: list[Path], settings: RollSettings, out:
     return 1 if plan.no_frame or sheet.error or count[ExportStatus.FAILED] or count[ExportStatus.CANCELLED] else 0
 
 
-def _decide(items, strips: StripStore):
+def _decide(items, strips: StripStore, workers: Workers | None = None):
     """ロール値と、全コマの判定。判定の計算に失敗したコマは「失敗」になり、ほかのコマは続ける"""
-    settled = SettleJob(0, 0, tuple(items), {}, strips).run()
-    return [Frame(a, d, d) for a in items for d in [settled.auto[a.frame_id]]], settled.roll
+    settled = SettleJob(0, 0, tuple(items), {}, strips, workers and (lambda: nullcontext(workers))).run()
+    return [Frame(placed(a, d), d, d) for a in items for d in [settled.auto[a.frame_id]]], settled.roll
 
 
-def _report(frames: list[Frame], roll) -> None:
+def _report(frames: list[Frame], roll, film: FrameFormat = FULL) -> None:
     for f in frames:
         d = f.decision
         print(f"  {_names([f.analysis.frame_id])}  {LABELS[d.confidence]}{'  180度回転' if d.turned else ''}"
               f"{'  ' + ' / '.join(d.reasons) if d.reasons else ''}")
     count = Counter(f.decision.confidence for f in frames)
     print("  ".join(f"{LABELS[c]} {count[c]}" for c in Confidence))
+    if film.film:
+        if len(frames) > 1 and not roll:
+            print("縦横比のそろったコマが足りず、ほかのコマと比べて確かめられませんでした")
+        return
     if roll.phi is None and not mixed_film(roll):
         print("ロールの基準を求められませんでした。確信度を下げて続けます")
     if mixed_film(roll):

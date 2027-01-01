@@ -30,18 +30,23 @@ class EdgeSource(str, Enum):
 
 @dataclass(frozen=True)
 class FrameFormat:
-    """判型ごとの寸法 [mm]。値は imaging.constants の FULL と HALF"""
+    """判型ごとの寸法 [mm]。値は imaging.constants の FULL、HALF、BROWNIE、SHEET。
+
+    送り穴のないフィルム(film がある)では、名前と film のほかは使わない
+    """
 
     name: str  # 設定に保存する名前
-    pitch: float  # コマ送り
-    widths: tuple[float, float]  # コマ長の範囲
-    width: float  # 基準のコマが足りないときのコマ長
-    tb: tuple[float, float]  # 同じく、上下辺の位置
-    tb_range: tuple[float, float]  # 上下辺を探す、前後の幅。単独判定 / 最終決定
-    tb_sd: float  # 置いた向きの判別に使う、上下辺の位置のばらつきの目安
-    gap_start: float  # 隣のコマの縁を探す、縁からの距離
-    candidate_range: float  # 手動で動かすときの、中央からの範囲
-    quad_aspect: float  # 四隅の指定で切り出すときの、高さ/幅(幅はフィルムの長手方向)
+    pitch: float = 0.0  # コマ送り
+    widths: tuple[float, float] = (0.0, 0.0)  # コマ長の範囲
+    width: float = 0.0  # 基準のコマが足りないときのコマ長
+    tb: tuple[float, float] = (0.0, 0.0)  # 同じく、上下辺の位置
+    tb_range: tuple[float, float] = (0.0, 0.0)  # 上下辺を探す、前後の幅。単独判定 / 最終決定
+    tb_sd: float = 0.0  # 置いた向きの判別に使う、上下辺の位置のばらつきの目安
+    gap_start: float = 0.0  # 隣のコマの縁を探す、縁からの距離
+    candidate_range: float = 0.0  # 手動で動かすときの、中央からの範囲
+    quad_aspect: float = 0.0  # 四隅の指定で切り出すときの、高さ/幅(幅はフィルムの長手方向)
+    film: str | None = None  # 送り穴のないフィルムの種類。imaging.quad_finder の STRIP(ブローニー)か SHEET(4x5)
+    single: bool = True  # 1枚の写真に1コマ。偽なら、何コマ写っているかは解析するまで分からない
 
 
 @dataclass(frozen=True, eq=False)
@@ -95,6 +100,22 @@ class FrameBox:
         return (self.left.mid + self.right.mid) / 2
 
 
+@dataclass(frozen=True, eq=False)
+class Placement:
+    """送り穴のないフィルムの、決めた四角形と、それに合わせた座標(設計書4.12)。
+
+    座標の単位は、コマの短辺を24とした長さ。135の mm と同じくらいの大きさになるので、mm で決めた定数をそのまま使える
+    """
+
+    map: FilmMap
+    u: tuple[float, float]  # 帯の範囲
+    v: tuple[float, float]
+    quad_px: tuple[tuple[float, float], ...]  # 四隅。左上から時計回り
+    resolution: float  # 元画像の解像度 [px/単位]
+    mm: float  # 1単位の実寸の目安 [mm]
+    rim: float  # 「フィルムの縁まで含める」ときに、四辺から外へ広げる幅
+
+
 @dataclass(frozen=True)
 class LatticeInfo:
     n_holes: int
@@ -129,6 +150,16 @@ class FrameAnalysis:
     format: FrameFormat | None = None  # 判型。None=通常サイズ
     around: float | None = None  # コマを探す範囲の中央。None=写っている範囲の中央
     unsure: tuple[tuple[float, float], ...] = ()  # 切り口かコマの間かを決められない、長手方向の範囲。ハーフ判だけ
+    # ここから下は、送り穴のないフィルムだけ。strip は、帯ではなく写真全体の符号化グレー uint8 になる。
+    # 四角形は第2パスや手の指定で変わるので、map と u0、u1 も、そのたびに placed で置き換える
+    focal: float | None = None  # 焦点距離 [px]。None=送り穴のあるフィルムか、写真を読めなかった
+    found: tuple = ()  # 四角形の候補。quad_finder.Found
+    place: Placement | None = None
+
+    @property
+    def resolution(self) -> float:
+        """元画像の解像度 [px/mm]。送り穴のないフィルムでは [px/単位]"""
+        return self.place.resolution if self.place else self.lattice.px_per_mm
 
 
 @dataclass(frozen=True)
@@ -154,6 +185,9 @@ class DisplayStrip:
     rgb: np.ndarray  # ネガの表示用 uint8
     film: tuple[float, float] = (-np.inf, np.inf)  # FrameAnalysis.film と同じ
     ppm: float = 40  # サムネイル用に縮めた帯(render.shrink_strip)では、これより小さい
+    v0: float = -4.5  # 帯の上端(strip.V0)。送り穴のないフィルムでは、コマごとに違う
+    map: FilmMap | None = None  # 帯を作った写像。送り穴のないフィルムで、四角形が変わったかを調べる
+    holes: bool = True  # 送り穴のあるフィルム
 
 
 @dataclass(frozen=True)
@@ -177,6 +211,9 @@ class FrameDecision:
     confidence: Confidence
     reasons: tuple[str, ...]
     turned: bool = False  # 180度回して置かれたコマと判定した
+    # ここから下は、送り穴のないフィルムだけ
+    place: Placement | None = None  # box の座標
+    others: tuple[tuple[tuple[float, float], ...], ...] = ()  # ほかの候補の四隅 [px]。得点の順
 
 
 @dataclass
@@ -192,7 +229,7 @@ class FrameSettings:
 
     center_px: tuple[float, float] | None = None  # コマ中心のおおよその位置(元画像の座標)
     edge_offset_mm: dict[str, float] = field(default_factory=dict)  # "L","R","T","B"。decide の結果への加算
-    quad_px: list[tuple[float, float]] | None = None  # FAILED時の四隅
+    quad_px: list[tuple[float, float]] | None = None  # 四隅。送り穴のあるフィルムでは、FAILED時だけ
     approved_edges_px: list[tuple[float, float]] | None = None  # 確定時の四辺(L,R,T,B)の中央
     approved: bool = False  # 利用者が枠を確定した
     quarter_turns: int | None = None  # 反時計回り90度の回数。None=自動。手で回したら合計の回数を入れる
@@ -210,4 +247,4 @@ class RollSettings:
     tiff_bit_depth: int = 16
     on_conflict: str = "suffix"
     contact_sheet: bool = False  # コンタクトシートも作る
-    film_format: str = "full"  # 判型。FrameFormat.name
+    film_format: str = "full"  # フィルムの種類。FrameFormat.name

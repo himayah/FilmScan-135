@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QCheckBox, QFrame, QScrollArea, QVBoxLayout, QWidg
 
 from ..app.sidecar import BLACK, GAMMA, WHITE
 from .controller import Controller, FrameView, Show
-from .grid_view import roll_switches
+from .grid_view import name_perforation, roll_switches
 from .parts import Slider, button, label, row
 from .strings import TONE_ALL_LATER
 
@@ -93,6 +93,7 @@ class SidePanel(QScrollArea):
         self.tone_all.setToolTip("" if ready else TONE_ALL_LATER)
         self.exclude.setChecked(v.excluded)
         r = self._controller.session.roll_settings
+        name_perforation(self.perforation, v.by_quad)
         self.perforation.setChecked(r.include_perforation)
         self.mirror.setChecked(r.mirror)
         self._info.setText(v.info)

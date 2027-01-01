@@ -35,12 +35,14 @@ from ..core.models import (
     RollSettings,
     ToneSettings,
 )
-from ..imaging import pipeline
+from ..imaging import pipeline, quad_pipeline
 from ..imaging.constants import FULL
 from ..imaging.contact_sheet import draw, thumbnail
 from ..imaging.names import split_name
+from ..imaging.quad_roll import Group
 from ..imaging.render import auto_turns, finish, render_export, render_quad
 from ..imaging.saver import EXTENSIONS, destination, save, save_sheet
+from .strips import StripStore
 
 log = logging.getLogger(__name__)
 
@@ -123,6 +125,20 @@ def _with_records(func: Callable, job: object) -> tuple[object, list[logging.Log
 
 def _analyze(task: tuple[Path, FrameFormat]) -> list[FrameAnalysis] | None:
     return None if _stop.is_set() else pipeline.analyze_photo(*task)
+
+
+def _decide(task: tuple[FrameAnalysis, StripStore, tuple[Group, ...]]) -> FrameDecision | None:
+    a, strips, known = task
+    return None if _stop.is_set() else decide_quad(a, strips, known)
+
+
+def decide_quad(a: FrameAnalysis, strips: StripStore, known: tuple[Group, ...], quad=None) -> FrameDecision | None:
+    """送り穴のないフィルムの最終決定。計算に失敗したら None(1コマの失敗で、ほかのコマの処理を止めない)"""
+    try:
+        return quad_pipeline.decide(strips.load(a), known, quad)
+    except Exception:
+        log.exception("%s 判定に失敗", a.frame_id)
+        return None
 
 
 def _export(task: tuple[ExportJob, RollSettings]) -> ExportResult | None:
@@ -269,7 +285,7 @@ def plan_export(folder: Path, photos: Sequence[Path], frames: Sequence[Frame], r
             plan.unreviewed.append(name)
             if not include_unreviewed:
                 continue
-        plan.jobs.append(ExportJob(replace(f.analysis, strip=None), f.decision.box, s.quad_px, s.tone, f.turns,
+        plan.jobs.append(ExportJob(replace(f.analysis, strip=None, found=()), f.decision.box, s.quad_px, s.tone, f.turns,
                                    out / _export_name(name, names)))
     return plan
 
@@ -346,6 +362,15 @@ class Workers:
         log.info("解析を始める %d枚 %s", len(paths), paths[0].parent if paths else "")
         for _, found in self._run(_analyze, [(p, fmt) for p in paths], cancel):
             yield from found or ()
+
+    def decide(self, analyses: Sequence[FrameAnalysis], strips: StripStore, known: tuple[Group, ...],
+               cancel: Event | None = None) -> Iterator[tuple[str, FrameDecision | None]]:
+        """送り穴のないフィルムの第2パス。(コマの名前, 判定) を、終わった順に。失敗か中止なら None。
+
+        1コマに数秒かかるので、子プロセスで行う(135は速いので、画面のプロセスの中で行う)
+        """
+        for i, d in self._run(_decide, [(a, strips, known) for a in analyses], cancel):
+            yield analyses[i].frame_id, d
 
     def export(self, jobs: Sequence[ExportJob], r: RollSettings, cancel: Event | None = None) -> Iterator[ExportResult]:
         """書き出し。中止したら、残りは CANCELLED で返す。処理中だったファイルは残さない"""

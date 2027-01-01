@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QFrame, QGraphicsScene, QGraphicsView
 from ..core.models import DisplayStrip, EdgeSource, FrameBox
 from ..imaging import constants as C
 from ..imaging.pipeline import move_edges
-from ..imaging.strip import V0
+from ..imaging.strip import Rim
 from . import theme
 from .controller import FrameView, Spot
 from .pictures import to_image
@@ -62,7 +62,7 @@ class StripView(QGraphicsView):
             self._strip = strip
             self._item.setPixmap(QPixmap.fromImage(to_image(strip.rgb)) if strip else QPixmap())
             if strip:
-                self._item.setPos(strip.u0, V0)
+                self._item.setPos(strip.u0, strip.v0)
                 self.scene().setSceneRect(self._item.sceneBoundingRect())
             turned = True
         if turned:
@@ -74,6 +74,10 @@ class StripView(QGraphicsView):
     @property
     def _can_move(self) -> bool:
         return self._strip is not None and self._view is not None and self._view.position is not None and bool(self._view.spots)
+
+    @property
+    def _can_edit(self) -> bool:
+        return self._strip is not None and self._view is not None and self._view.can_edit
 
     def _fit(self) -> None:
         if self._strip is None:
@@ -101,7 +105,7 @@ class StripView(QGraphicsView):
         if v.box is None:
             return
         curves = _curves(v.box)
-        cut = _outline(_cut(v.box) if v.perforation else curves)
+        cut = _outline(_cut(v.box, v.perforation) if v.perforation else curves)
         outside, inside = QPainterPath(), QPainterPath()
         outside.addRect(self.sceneRect())
         inside.addPolygon(cut)
@@ -157,12 +161,12 @@ class StripView(QGraphicsView):
     # ------------------------------------------------------------ 操作
 
     def mousePressEvent(self, e: QMouseEvent) -> None:
-        if e.button() != Qt.MouseButton.LeftButton or not self._can_move:
+        if e.button() != Qt.MouseButton.LeftButton or not (self._can_move or self._can_edit):
             return
         q = self._scene(e)
         self._gesture, self._from, self._hover = object(), q, None
         self._drag = self._edge_at(q)
-        if self._drag is None:
+        if self._drag is None and self._can_move:
             if _inside(self._view.box, q):
                 self._drag, self._grab = "frame", q.x() - self._view.position
                 self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
@@ -171,7 +175,7 @@ class StripView(QGraphicsView):
         self.viewport().update()
 
     def mouseMoveEvent(self, e: QMouseEvent) -> None:
-        if not self._can_move:
+        if not (self._can_move or self._can_edit):
             self.viewport().unsetCursor()
             return
         q = self._scene(e)
@@ -199,6 +203,8 @@ class StripView(QGraphicsView):
         spot = None
         if side:
             cursor = Qt.CursorShape.SizeHorCursor if side in "LR" else Qt.CursorShape.SizeVerCursor
+        elif not self._can_move:
+            cursor = Qt.CursorShape.ArrowCursor
         elif _inside(self._view.box, q):
             cursor = Qt.CursorShape.OpenHandCursor
         else:
@@ -251,8 +257,11 @@ def _curves(b: FrameBox) -> dict[str, QPolygonF]:
     return {"L": _line(b.left.at(t), v), "R": _line(b.right.at(t), v), "T": _line(u, b.top.at(t)), "B": _line(u, b.bottom.at(t))}
 
 
-def _cut(b: FrameBox) -> dict[str, QPolygonF]:
-    """パーフォレーションまで含めるときに、切り出す範囲(imaging.strip.frame_uv と同じ形)"""
+def _cut(b: FrameBox, perforation: Rim) -> dict[str, QPolygonF]:
+    """パーフォレーション(フィルムの縁)まで含めるときに、切り出す範囲(imaging.strip.frame_uv と同じ形)"""
+    if type(perforation) is float:
+        (u0, u1), (v0, v1) = ((lo.pos - perforation, hi.pos + perforation) for lo, hi in ((b.left, b.right), (b.top, b.bottom)))
+        return {"L": _line((u0, u0), (v0, v1)), "R": _line((u1, u1), (v0, v1)), "T": _line((u0, u1), (v0, v0)), "B": _line((u0, u1), (v1, v1))}
     v = np.linspace(-C.EDGE, C.ROW_GAP + C.EDGE, 49)
     t = np.clip(_place(v, b.top.pos, b.bottom.pos), -1, 1)
     left, right = b.left.at(t), b.right.at(t)
