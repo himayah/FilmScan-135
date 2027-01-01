@@ -61,7 +61,7 @@ def _parser() -> argparse.ArgumentParser:
     film.add_argument("--half", action="store_const", dest="film", const=HALF, default=FULL,
                       help="ハーフ判(18×24mm)のフィルム。1枚の写真に全体が写っているコマを、すべて切り出す")
     film.add_argument("--120", action="store_const", dest="film", const=BROWNIE,
-                      help="ブローニーのフィルム。1枚の写真に1コマ。大きさ(6x4.5〜6x12)は自動で決まる。実物の写真では確かめていない")
+                      help="ブローニーのフィルム。1枚の写真に1コマ。大きさ(6x4.5〜6x12)は自動で決まる。試験中")
     film.add_argument("--4x5", action="store_const", dest="film", const=SHEET, help="4x5のシートフィルム。実物の写真では確かめていない")
     ap.add_argument("--mirror", action="store_true", help="裏返しに写したフィルム。左右を反転する")
     ap.add_argument("--perforation", action="store_true", help="パーフォレーション(送り穴)まで含めて切り出す。--120 と --4x5 では、フィルムの縁まで")

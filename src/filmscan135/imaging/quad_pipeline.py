@@ -176,7 +176,7 @@ def decide(a: FrameAnalysis, known: Sequence[Group], quad: Quad | None = None) -
     small, k = shrink(a.strip)
     ranked = second(small, list(a.found), a.focal * scale * k, list(known), a.format.film)
     best = ranked[0]
-    final = finish(a.strip, best, k, a.focal * scale)
+    final = finish(a.strip, best, k, a.focal * scale, C.STRONG)
     if not np.isfinite(final.quad).all() or not np.isfinite(final.aspect):
         return FrameDecision(None, Confidence.FAILED, (NO_QUAD,))
     why = is_auto(final, best, list(known), a.strip.shape[::-1])
@@ -207,6 +207,10 @@ def _by_hand(a: FrameAnalysis, quad: Quad) -> FrameDecision:
     scale, film = _scale(a), a.format.film
     q = _from_photo(quad, scale)
     got = refine(a.strip, q, a.focal * scale, reach=C.QUAD_SNAP, hold=C.STRONG)
+    if min(score for _, score in got[1].values()) < C.STRONG:  # 強く反った辺かもしれない
+        curled = refine(a.strip, q, a.focal * scale, reach=C.QUAD_SNAP, hold=C.STRONG, wide=True)
+        if min(score for _, score in curled[1].values()) >= C.QUAD_SNAP_CURLED:
+            got = curled
     found, curves = got[0], got[1]
     if not np.isfinite(found).all() or not valid_quad(found):  # つぶれた四角形では、縁を測れない
         found, curves = q, {k: (0.0, 0.0) for k in SIDES}

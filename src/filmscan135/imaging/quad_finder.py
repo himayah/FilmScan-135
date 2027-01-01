@@ -3,7 +3,7 @@
 長さの単位は、コマの短辺を24とした相対値。135では、ほぼ mm に当たる。
 手順: 縮小画像で線の候補 → 四辺の組み合わせ → 周りの明るさで選び直す → 展開して精密化
 
-しきい値は、135の実写の穴を隠した画像と、合成写真で決めた。実物のブローニーと4x5では確かめていない。
+しきい値は、135の実写の穴を隠した画像と、合成写真と、実物のブローニー25枚で決めた。実物の4x5では確かめていない。
 変えたら dev/中判大判試作/ の道具で確かめること(経過は dev/docs/中判大判検討.md)
 """
 
@@ -25,6 +25,8 @@ LINE_PX = 604  # そのうち、線の候補を挙げるときの長辺
 BAND_PX = 4  # 線に沿って平均する束
 WINDOW_PX, GAP_PX, LOOSE_PX = 3, 1, 1  # 段差を測る幅、縁から空ける幅、弓なりを許す幅
 KEEP = 40  # 1辺ごとに残す候補
+SPREAD = (10, 20, 6)  # ブローニーでは、最後の何本かは混んでいない所から選ぶ。(本数, この幅 [画素] の中に, 何本まで)。ライトボックスの端のなだらかな暗がりが、
+# 候補を埋めてしまうことがあるため。4x5では、合成写真で正しい辺が落ちることがあった
 KADANE = 0.25  # 線の一部だけが縁のとき、その区間を選ぶための差し引き
 SIDES = "LRTB"
 UNIT = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], float)
@@ -62,8 +64,8 @@ class Lines:
             for c, sign in zip(self.cum, (-1, 1)):
                 np.cumsum(cv2.dilate(_vote(sign * step).astype(np.float32), k), 0, out=c[i, 1:])
 
-    def best(self, side: int) -> tuple[np.ndarray, np.ndarray]:
-        """(傾きの番号, x0) を、最もよい区間の得点の順に"""
+    def best(self, side: int, spread: bool = False) -> tuple[np.ndarray, np.ndarray]:
+        """(傾きの番号, x0) を、最もよい区間の得点の順に。spread なら、最後の何本かは混んでいない所から選ぶ"""
         c = self.cum[side]
         low = np.zeros_like(c[:, 0])  # それまでの最小。差が、終わりがそこの最良の区間
         top = low.copy()
@@ -78,7 +80,9 @@ class Lines:
         kept = []
         for k in order:
             a = xi[k] + SLOPES[si[k]] * np.array([-self.h / 4, self.h / 4])
-            if all(np.abs(a - b).max() > 3 for _, _, b in kept):
+            off = [np.abs(a - b).max() for _, _, b in kept]
+            free = not spread or len(kept) < KEEP - SPREAD[0] or sum(abs(xi[k] - x0) < SPREAD[1] for _, x0, _ in kept) < SPREAD[2]
+            if free and min(off, default=99) > 3:
                 kept.append((si[k], xi[k], a))
                 if len(kept) == KEEP:
                     break
@@ -374,11 +378,11 @@ def misfit(fill: dict[str, float], film: str | None) -> float:
 # ---------------------------------------------------------------- 組み合わせ
 
 
-def candidates(x: np.ndarray, f: float, top: int = 400):
+def candidates(x: np.ndarray, f: float, top: int = 400, spread: bool = False):
     """縮小画像の、四角形の候補。(四隅, 得点, 比, 直角からのずれ, 辺ごとの得点)"""
     V, Hz = Lines(x), Lines(x.T)
-    l, r = V.best(0), V.best(1)
-    t, b = Hz.best(0), Hz.best(1)
+    l, r = V.best(0, spread), V.best(1, spread)
+    t, b = Hz.best(0, spread), Hz.best(1, spread)
     if min(map(len, (l[0], r[0], t[0], b[0]))) == 0:
         return None
     tl, tr = _cross(V, *l, Hz, *t), _cross(V, *r, Hz, *t)  # (縦, 横, 2)
@@ -462,13 +466,17 @@ FINE = ((0.3, 0.2, 0.45), (0.2, 0.15, 0.45))  # 四辺を探す範囲(前後、�
 ROUGH = ((0.8, 0.5, 0.5), (0.4, 0.2, 0.5))
 CLOSE = ((0.4, 0.3, 0.5), (0.25, 0.2, 0.5))  # 縦横比から予測した四角形の周りだけを探すとき
 
+# 強く反ったフィルムの弓。(普段の範囲での得点がこれ未満のときだけ試す, 弓の上限, 採る得点の上がり方)。実物で0.7(約1.6mm)があった。
+# いつでも広く探すと、薄い辺が隣の線に引かれて、正しい四角形まで崩れる。普段の測り方とは別の候補にだけ使う
+WIDE_BOW = (0.7, 0.9, 0.25)
+
 INNER = ((0.2, 0.3, 0.4), (0.15, 0.2, 0.4))  # 切り口の内側の縁に合わせ直すとき。広いと、切り口へ戻る
 
 
-def refine(img: np.ndarray, quad: np.ndarray, f: float, rough: bool = False, reach=FINE, hold: float | None = None):
+def refine(img: np.ndarray, quad: np.ndarray, f: float, rough: bool = False, reach=FINE, hold: float | None = None, wide: bool = False):
     """仮の四角形で展開 → 四辺を測る → 四隅を作り直す。img は8bit、rough では縮小画像の対数。
 
-    hold があれば、得点がそれに満たない辺は動かさない(手で置いた四隅から探すとき)
+    hold があれば、得点がそれに満たない辺は動かさない(手で置いた四隅から探すとき)。wide なら、強く反った辺も探す
     """
     S, pad = (16, 2.0) if rough else (C.STRIP_PPM, 2.0)
     window = 3 if rough else round(C.REFINE_WINDOW * S)
@@ -491,8 +499,13 @@ def refine(img: np.ndarray, quad: np.ndarray, f: float, rough: bool = False, rea
             t = ((a + (np.arange(m) + 0.5) * n) / S - pad) / long * 2 - 1
             sign, start = (-1, 0.0) if k in "LT" else (1, width)
             step = _solid_step(x, window, sign)
-            d, g, q, score = (_fit_rough(step, start + pad, t, near, tilt, bow, S) if rough
-                              else _fit_curve(step, start + pad, t, near, tilt, bow))
+
+            def fit(bow, step=step, start=start, t=t, near=near, tilt=tilt):
+                return _fit_rough(step, start + pad, t, near, tilt, bow, S) if rough else _fit_curve(step, start + pad, t, near, tilt, bow)
+
+            d, g, q, score = fit(bow)
+            if wide and score < WIDE_BOW[0] and (more := fit(WIDE_BOW[1]))[3] > score + WIDE_BOW[2]:
+                d, g, q, score = more
             out[k] = (start, 0.0, 0.0, score) if hold is not None and score < hold else (start + d, g, q, score)
         L, R, T, B = (out[k] for k in SIDES)
 
@@ -539,9 +552,9 @@ def to_ln(small: np.ndarray) -> np.ndarray:
     return LN[small]
 
 
-def measure(x: np.ndarray, quad: np.ndarray, f: float, film: str | None = None, reach=ROUGH) -> Found | None:
+def measure(x: np.ndarray, quad: np.ndarray, f: float, film: str | None = None, reach=ROUGH, hold: float | None = None, wide: bool = False) -> Found | None:
     """縮小画像の上で、四角形を大まかに精密化して得点を付ける"""
-    quad, curves, points, asp, sk = refine(x, quad, f, rough=True, reach=reach)
+    quad, curves, points, asp, sk = refine(x, quad, f, rough=True, reach=reach, hold=hold, wide=wide)
     if not (np.isfinite(quad).all() and np.isfinite(asp) and max(asp, 1 / asp) < 2.6 and abs(sk) < 5):
         return None
     s = surroundings(x, quad, asp)
@@ -550,6 +563,7 @@ def measure(x: np.ndarray, quad: np.ndarray, f: float, film: str | None = None, 
     s["misfit"] = misfit(s["fill"], film)
     s["along"] = film_along(s["fill"], film)
     s["unbounded"] = unbounded(x, quad, asp, s["level"]) if film == SHEET else ""
+    s["wide"] = wide
     s["edges"] = [curves[e][1] for e in SIDES]
     s["score"] = float(sum(s["edges"]))
     total = s["score"] + rate(s) - 0.15 * max(abs(sk) - 1, 0) - OFF_CENTER * off_center(quad, x.shape[::-1])
@@ -572,7 +586,7 @@ def first(small: np.ndarray, f: float, film: str | None = None) -> list[Found]:
     """第1段。1枚だけで見た候補を、得点の順に。座標と f は縮小画像のもの"""
     x = to_ln(small)
     r = LINE_PX / max(x.shape)
-    c = candidates(cv2.resize(x, None, fx=r, fy=r, interpolation=cv2.INTER_AREA), f * r)
+    c = candidates(cv2.resize(x, None, fx=r, fy=r, interpolation=cv2.INTER_AREA), f * r, spread=film == STRIP)
     if c is None:
         return []
     quads = (c[0] + 0.5) / r - 0.5
@@ -606,7 +620,7 @@ def ranked(found: list[Found], short: int) -> list[Found]:
     return found
 
 
-def finish(gray: np.ndarray, a: Found, k: float, f: float) -> Found:
+def finish(gray: np.ndarray, a: Found, k: float, f: float, hold: float | None = None) -> Found:
     """決めた四角形を、元の解像度で精密化したものを返す(a は変えない)。f は元の写真のもの。
 
     位置が正確になると、切り口に合わせていたと分かることがある。そのときは内側の縁に合わせ直す
@@ -614,7 +628,7 @@ def finish(gray: np.ndarray, a: Found, k: float, f: float) -> Found:
     x, a = to_ln(shrink(gray)[0]), replace(a)
     quad, reach = (a.quad + 0.5) / k - 0.5, FINE
     for _ in range(3):
-        a.quad, a.curves, a.points, a.aspect, a.skew = refine(gray, quad, f, reach=reach)
+        a.quad, a.curves, a.points, a.aspect, a.skew = refine(gray, quad, f, reach=reach, hold=hold, wide=a.notes["wide"])
         a.notes = dict(a.notes, cut=cuts(x, (a.quad + 0.5) * k - 0.5, a.aspect))
         if not any(a.notes["cut"].values()):
             break

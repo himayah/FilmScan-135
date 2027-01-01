@@ -18,7 +18,7 @@ from filmscan135.imaging.loader import focal_35mm
 from filmscan135.imaging.pipeline import analyze_photo
 from filmscan135.imaging.quad_finder import SHEET as SHEET_FILM
 from filmscan135.imaging.quad_finder import STRIP, film_along
-from filmscan135.imaging.quad_roll import NO_MATCH, Group, groups, off_group
+from filmscan135.imaging.quad_roll import NO_MATCH, WEAK_EDGE, Group, groups, off_group
 from filmscan135.imaging.render import make_display_strip, outside_photo, render_export, render_preview, rough_positive
 from filmscan135.imaging.strip import cut_size, rim
 from filmscan135.imaging.tone import measure_tone
@@ -163,13 +163,35 @@ def test_direction_of_the_film():
 def test_direction_is_compared():
     """1に近い比では、長短が入れ替わった誤りを、長辺/短辺では見つけられない"""
     def found(aspect, along):
-        return SimpleNamespace(aspect=aspect, total=3.0, margin=1.0, notes=dict(edges=[0.9] * 4, along=along))
+        return SimpleNamespace(aspect=aspect, total=3.0, margin=1.0, notes=dict(edges=[0.9] * 4, along=along, fill={"TB": 0.9} if along else {}))
 
     (g,) = groups([[found(1.035, "LR")], [found(1.033, "LR")], [found(1 / 1.037, "TB")], [found(1.036, "")]])
-    assert g.n == 4 and g.along == pytest.approx((1.035,), abs=0.002)
+    assert g.n == 4 and g.along == pytest.approx((1.035,), abs=0.002) and g.fill == 0.9
     assert off_group(found(0.956, "LR"), 0.956, g) > 0.07 > 0.012 > off_group(found(0.956, ""), 0.956, g)
     assert off_group(found(1 / 1.035, "TB"), 1 / 1.035, g) < 0.001
     assert off_group(found(0.956, "LR"), 0.956, g._replace(along=())) < 0.012
+
+
+# ---------------------------------------------------------------- 見えない辺と、強い反り
+
+
+@pytest.mark.parametrize("shot", [Shot(seed=8, clear=0.4), Shot(41.5, seed=9, view=1.6, clear=0.4, angle=91.0)], ids=["横", "縦"])
+def test_hidden_edge_is_placed_from_the_film(made, tmp_path, shot):
+    """像がなくて見えない辺は、フィルムの両端から決める。目で確かめてもらうので、自動にはしない"""
+    (a,) = analyze_photo(shot.write(tmp_path / "a.jpg"), C.BROWNIE)
+    d = Q.decide(a, made[1])
+    assert off_by(d, shot) < 0.4
+    assert d.confidence is Confidence.REVIEW and WEAK_EDGE in d.reasons
+
+
+def test_strongly_curled_film(made, tmp_path):
+    """辺が1.9mmふくらんでも、手で置いた四隅から、辺の中央まで合わせる"""
+    shot = Shot(seed=10, bow=1.9)
+    (a,) = analyze_photo(shot.write(tmp_path / "a.jpg"), C.BROWNIE)
+    d = Q.decide(a, made[1], quad=[tuple(p) for p in shot.corners()])
+    unit = 56 / C.QUAD_SHORT
+    assert d.box.left.bow == pytest.approx(1.9 / unit, abs=0.1) and d.box.right.bow == pytest.approx(1.9 / unit, abs=0.1)
+    assert {e.source for e in (d.box.left, d.box.right)} == {EdgeSource.MEASURED} and off_by(d, shot) < 0.15
 
 
 # ---------------------------------------------------------------- 焦点距離

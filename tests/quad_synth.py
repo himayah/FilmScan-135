@@ -27,6 +27,8 @@ class Shot:
     seed: int = 0
     blank: bool = False  # 何も写っていないフィルム
     gap: float = 5.0
+    clear: float = 0.0  # 像のない部分。コマの上からの割合
+    bow: float = 0.0  # 強い反り。フィルムを横切る2辺の中央が、右へふくらむ量 [mm]
 
     @property
     def focal(self) -> float:
@@ -67,7 +69,9 @@ class Shot:
         dark = np.zeros((H, W))
         for k in (0,) if self.sheet else (-1, 0, 1):
             if not self.blank:
-                dark = np.maximum(dark, density * cover(self.w, self.h, u - k * (self.w + self.gap)))
+                dark = np.maximum(dark, density * cover(self.w, self.h, u - k * (self.w + self.gap) - self.bow * (1 - (2 * v / self.h) ** 2)))
+        if self.clear:
+            dark = dark * (v > self.h * (self.clear - 0.5))
         film = cover(127, 102) if self.sheet else cover(1e4, FILM)
         img = LIGHT * np.exp(-(np.log(LIGHT / BASE) + dark) * film)
         if self.mask is not None:
