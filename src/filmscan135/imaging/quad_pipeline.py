@@ -36,7 +36,6 @@ from .quad_finder import (
     film_along,
     film_fill,
     finish,
-    first,
     off_center,
     refine,
     shape_of,
@@ -45,6 +44,7 @@ from .quad_finder import (
     to_ln,
 )
 from .quad_roll import Group, groups, is_auto, longer, second
+from .quad_strip import first
 from .render import valid_quad
 
 log = logging.getLogger(__name__)

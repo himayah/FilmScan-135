@@ -25,7 +25,7 @@ from .quad_finder import (
     shape_of,
     to_ln,
 )
-from .quad_strip import Band, bands, follow, proposals, share, stretched
+from .quad_strip import Band, allow_fog, bands, follow, proposals, share, stretched
 
 # 自動で通さない理由。画面では、利用者向けの文言に置き換える(GUI設計書5.4)
 WEAK_EDGE, CLOSE_SECOND, NO_MATCH, LINE_GOES_ON = "弱い辺", "次点と近い", "縦横比", "角の先に縁"
@@ -171,6 +171,7 @@ def second(small: np.ndarray, found: list[Found], f: float, known: list[Group], 
 def _favor(pool: list[Found], strips: list[Band], known: list[Group], film: str | None) -> None:
     """フォルダの値と合う四角形に加点する"""
     for a in pool:
+        allow_fog(a, strips)
         _by_film(a, strips, film)
         off = min(off_group(a, a.aspect, g) for g in known)
         a.notes = dict(a.notes, off=off, alone=a.total)
@@ -196,7 +197,7 @@ def _curled(x: np.ndarray, pool: list[Found], f: float, known: list[Group]) -> l
 
 def _is_frame(band: Band, found: list[Found]) -> bool:
     """帯が、フィルムでなくコマそのものか。黒い枠で外の光が隠れていると、素抜けを光と見て、コマの縁を拾う"""
-    return any(min(a.notes["edges"]) >= 0.5 and share(a.quad, band)[1] > WHOLE for a in found[:3])
+    return not band.fog and any(min(a.notes["edges"]) >= 0.5 and share(a.quad, band)[1] > WHOLE for a in found[:3])
 
 
 def _from_film(x: np.ndarray, band: Band, f: float, known: list[Group], seen: list[np.ndarray], tried: list[np.ndarray]) -> list[Found]:
@@ -264,7 +265,7 @@ def is_auto(final: Found, picked: Found, known: list[Group], size) -> list[str]:
     # 裏付けは picked のものなので、仕上げで形が変わっていれば使えない。2コマ分でもフィルムの幅とは合うので、そこは厳しく見る。
     # 写真全体から借りた両端(borrowed)は数えない。四角形のすぐ外を見ていないので、コマの半分でも幅は合ってしまう
     same = abs(longer(final.aspect) / longer(picked.aspect) - 1) < NEAR
-    fits = n["fill"] and not n.get("borrowed") and n["misfit"] == 0
+    fits = n["fill"] and not n.get("borrowed") and not n.get("fog") and n["misfit"] == 0
     backed = same and fits and n["split"] < 0.5 and min(n["edges"]) >= 0.5 and picked.margin >= 1.0 and sum(n["beyond"]) < 1.0
     if alone and not backed:
         why.append(NO_MATCH)
@@ -276,7 +277,7 @@ def is_auto(final: Found, picked: Found, known: list[Group], size) -> list[str]:
         why.append(BAD_WIDTH)
     if n["unbounded"]:
         why.append(FILM_OUTLINE)
-    if n["cut"] or final.notes["cut"]:
+    if n["cut"] or final.notes["cut"] or n.get("on_end"):
         why.append(AT_CUT)
     if n["uneven"] > 0.25:
         why.append(UNEVEN)

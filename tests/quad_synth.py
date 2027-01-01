@@ -28,6 +28,7 @@ class Shot:
     blank: bool = False  # 何も写っていないフィルム
     gap: float = 5.0
     clear: float = 0.0  # 像のない部分。コマの上からの割合
+    fog: float = 0.0  # 光線漏れで黒くなった、フィルムの両側の縁の深さ [mm]
     bow: float = 0.0  # 強い反り。フィルムを横切る2辺の中央が、右へふくらむ量 [mm]
 
     @property
@@ -72,6 +73,9 @@ class Shot:
                 dark = np.maximum(dark, density * cover(self.w, self.h, u - k * (self.w + self.gap) - self.bow * (1 - (2 * v / self.h) ** 2)))
         if self.clear:
             dark = dark * (v > self.h * (self.clear - 0.5))
+        if self.fog:
+            depth = self.fog * (1 + 0.3 * np.sin(u / 4))  # 長手方向に、深さが変わる
+            dark = dark + 2.0 * np.exp(-(np.maximum(FILM / 2 - np.abs(v), 0) / depth) ** 2)
         film = cover(127, 102) if self.sheet else cover(1e4, FILM)
         img = LIGHT * np.exp(-(np.log(LIGHT / BASE) + dark) * film)
         if self.mask is not None:

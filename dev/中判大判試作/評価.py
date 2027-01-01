@@ -106,7 +106,8 @@ def _guard(fn, job):
 
 
 def _first(folder, row, kind):
-    from filmscan135.imaging.quad_finder import first, shrink
+    from filmscan135.imaging.quad_finder import shrink
+    from filmscan135.imaging.quad_strip import first
     small, k = shrink(load(folder, row["path"].stem, kind))
     return small, k, first(small, focal(row["size"]) * k)
 

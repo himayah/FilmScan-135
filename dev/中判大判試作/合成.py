@@ -46,6 +46,7 @@ class Roll:
     shift: float = 0.05  # 狙いのコマの、写真の中央からのずれの上限。写す幅に対する比
     focal: float = 1.0  # 実際の焦点距離 / 検出に渡す焦点距離
     across: float = ACROSS  # 画面の、フィルムの幅方向
+    fog: tuple[float, float] = (0.0, 0.0)  # 両側の縁の、光線漏れのかぶりの深さ [mm]
 
 
 MIX = ("67", "645", "66", "69", "645", "612", "66", "67", "68", "645", "69", "66")
@@ -72,6 +73,10 @@ ROLLS = {
     "幅が合わない": Roll(("645", "66", "67", "645", "66", "67", "645", "66"), across=51.0),  # 51 / 61.5 = 0.83。フィルムの両端が見えなければ、止まらない
     "中央を外す": Roll(("645", "66", "67", "645", "66", "67", "645", "66"), cut=True, margin=(2.5, 2.7), shift=0.21),  # 約4割のコマで、写真の中央がコマの外
     "寄り": Roll(("4x5",) * 10, margin=(1.13, 1.22), shift=0.01),  # 4x5の外形が、写真の端の近くに来る
+    # 光線漏れ。フィルムの両側の縁が黒い(実物の fs012)
+    "かぶり66": Roll(("66",) * 12, fog=(0.8, 2.2)),
+    "かぶり混在": Roll(MIX, fog=(0.8, 2.2)),
+    "かぶり薄い": Roll(("67", "645") * 5, fog=(0.8, 2.2), density=0.4),
 }
 
 
@@ -202,6 +207,10 @@ def shoot(shot: dict, pictures: list[np.ndarray], focal: float):
         for side in (-1, 1):  # 端から0.3〜1.9mm
             y = (FILM / 2 - 0.3 - side * (v - off)) / 1.6 * 60
             dens += cv2.remap(ink, (u - u.min()) / 1.6 * 60 % 1600, y.astype(np.float32), 1, borderValue=0) / 255 * 0.5 * ((y > 0) & (y < 60))
+    if roll.fog[1]:
+        for side in (-1, 1):
+            wave = np.interp(u, np.linspace(-200, 200, 80), rng.uniform(*roll.fog, 80)).astype(np.float32)  # 深さは長手方向に変わる
+            dens += rng.uniform(1.2, 2.5) * np.exp(-(np.maximum(FILM / 2 - side * (v - off), 0) / wave) ** 2)
     r2 = ((X * step - SIZE[0] / 2) ** 2 + (Y * step - SIZE[1] / 2) ** 2) / (SIZE[0] / 2) ** 2
     slope = rng.uniform(-0.06, 0.06, 2)
     light = np.log(rng.uniform(225, 245)) - rng.uniform(0.02, 0.12) * r2 + slope[0] * (X * step / SIZE[0] - 0.5) + slope[1] * (Y * step / SIZE[1] - 0.5)
@@ -267,7 +276,8 @@ def film_of(row) -> str:
 def _see(job):
     folder, row = job
     cv2.setNumThreads(1)
-    from filmscan135.imaging.quad_finder import first, shrink
+    from filmscan135.imaging.quad_finder import shrink
+    from filmscan135.imaging.quad_strip import first
     from 評価 import focal
     g = cv2.imdecode(np.fromfile(folder / f"{row['name']}.jpg", np.uint8), 0)
     small, k = shrink(g)

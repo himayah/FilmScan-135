@@ -17,8 +17,9 @@ from filmscan135.imaging.lattice import film_to_px
 from filmscan135.imaging.loader import focal_35mm
 from filmscan135.imaging.pipeline import analyze_photo
 from filmscan135.imaging.quad_finder import SHEET as SHEET_FILM
-from filmscan135.imaging.quad_finder import STRIP, film_along
+from filmscan135.imaging.quad_finder import STRIP, film_along, shrink, to_ln
 from filmscan135.imaging.quad_roll import NO_MATCH, WEAK_EDGE, Group, groups, off_group
+from filmscan135.imaging.quad_strip import bands
 from filmscan135.imaging.render import make_display_strip, outside_photo, render_export, render_preview, rough_positive
 from filmscan135.imaging.strip import cut_size, rim
 from filmscan135.imaging.tone import measure_tone
@@ -211,6 +212,43 @@ def test_film_found_elsewhere_does_not_back_a_lone_size(tmp_path):
     d = Q.decide(a, (Group(1.239, 4),))
     assert off_by(d, shot) > 5  # 素抜けとの境で切っている
     assert d.confidence is Confidence.REVIEW and NO_MATCH in d.reasons
+
+
+# ---------------------------------------------------------------- 光線漏れで黒くかぶった縁
+
+
+@pytest.fixture(scope="module")
+def fogged(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("fog")
+    shots = [Shot(seed=40, fog=1.4), Shot(seed=41, fog=1.4, angle=-1.5), Shot(seed=42, fog=1.1, angle=91.0)]
+    with ThreadPoolExecutor(3) as ex:
+        return shots, [a for (a,) in ex.map(lambda j: analyze_photo(j[1].write(folder / f"{j[0]}.jpg"), C.BROWNIE), enumerate(shots))]
+
+
+def test_fogged_rim_is_not_the_edge_of_the_frame(fogged):
+    """縁が黒いと、フィルムの端の段差が、コマの縁より強く見える。端でなく、内側のコマの縁に合わせる"""
+    shots, found = fogged
+    known = Q.compute_groups(found)
+    assert [g.n for g in known] == [3] and known[0].ratio == pytest.approx(69.5 / 56, rel=0.01)
+    for a, shot in zip(found, shots):
+        d = Q.decide(a, known)
+        assert d.confidence is Confidence.HIGH and off_by(d, shot) < 0.15
+
+
+def test_fogged_frame_alone_is_not_automatic(fogged):
+    """かぶった縁では、四角形の外の明るさで確かめられない。比べるコマがなければ、要確認"""
+    shots, found = fogged
+    d = Q.decide(found[0], (Group(1.0, 4),))
+    assert d.confidence is Confidence.REVIEW and NO_MATCH in d.reasons
+
+
+def test_fog_is_found_only_on_a_fogged_film(fogged, made):
+    def fog(a):
+        small, k = shrink(a.strip)
+        return [b.fog for b in bands(to_ln(small), a.focal * Q._scale(a) * k)]
+
+    assert [sorted(fog(a)[0]) for a in fogged[1]] == [["B", "T"], ["B", "T"], ["L", "R"]]
+    assert not any("".join(fog(made[0][n])) for n in SHOTS)  # 黒い枠(「枠」)でも、かぶりとはみなさない
 
 
 # ---------------------------------------------------------------- 焦点距離

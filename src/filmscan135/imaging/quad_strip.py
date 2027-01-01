@@ -13,7 +13,8 @@ import cv2
 import numpy as np
 
 from .frame_finder import _step, _vote
-from .quad_finder import SHORT, SLOPES, Lines, _homography, off_center
+from . import quad_finder
+from .quad_finder import CLOSE, CUT, FILL, SHORT, SIDES, SLOPES, STRIP, Found, Lines, _homography, measure, off_center, ranked, rate, to_ln
 
 FILM_PX = 336  # フィルムの端を探す縮小画像の長辺
 LIGHT_DROP = 0.3  # 外の光とみなす、最も明るい所からの暗さの上限(対数)。これより暗い所は切りそろえ、コマの縁が見えないようにする
@@ -29,6 +30,11 @@ PLACES = 4  # 1組の両端と縦横比ごとに試す、長手方向の位置�
 LEAN = np.arange(-0.75, 0.76, 0.25)  # 長手方向の2辺の傾き。辺の端での、中央からのずれ [単位]
 STRETCH = 0.05  # 長手方向の長さの、縦横比からの外れ。幅方向の傾きを決めていないので、実物で5%違うことがある
 
+RATIOS = (41.5 / 56, 1.0, 69.5 / 56, 76 / 56, 84 / 56, 2.0)  # 長手/幅。フォルダの値が決まる前に使う目安
+ON_END = 0.02  # 辺がフィルムの端に乗っているとみなす距離。帯の幅に対する比
+FOG = (0.3, 0.6)  # 縁のかぶり。(端の近くが、コマの近くより暗い量 [対数], そう見える長さの割合)
+FOGGED = 12  # かぶった縁があるとき、内側の縁に合わせ直す候補の数
+
 
 class Band(NamedTuple):
     """写真に写ったフィルムの帯。H は (長手方向, 幅方向) → 画素。幅方向は、両端の直線が ±0.5"""
@@ -37,6 +43,7 @@ class Band(NamedTuple):
     ends: tuple[np.ndarray, np.ndarray]  # 両端の、長手方向の位置 → 幅方向の位置の2次式。反りで弓なりになるため
     along: str  # フィルムの長手方向。"LR"=写真の横、"TB"=縦
     score: float
+    fog: str = ""  # 光線漏れで黒くかぶっている側。L R T B
 
 
 def _edges(y: np.ndarray, side: int, light: float) -> list[tuple[float, float, float]]:
@@ -100,7 +107,8 @@ def bands(x: np.ndarray, f: float) -> list[Band]:
         H = _plane(*((z + 0.5) / r - 0.5 for z in lines), f, c)
         if H is not None:
             kept.append((along, left, width))
-            out.append(Band(H, tuple(_bowed(x, H, v, light, EDGE_REACH / width) for v in (-0.5, 0.5)), along, score))
+            b = Band(H, tuple(_bowed(x, H, v, light, EDGE_REACH / width) for v in (-0.5, 0.5)), along, score)
+            out.append(b._replace(fog=_fogged(x, b)))
             if len(out) == BANDS:
                 break
     return out
@@ -126,7 +134,8 @@ def _bowed(x: np.ndarray, H: np.ndarray, at: float, light: float, reach: float) 
     p = cv2.remap(x, q[..., 0], q[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=np.nan)
     step = _step(np.nan_to_num(p, nan=-9).astype(np.float32), 4, 1)  # 内から外へ
     j = np.argmax(step, 1)
-    ok = np.isfinite(p).all(1) & (step.max(1) > EDGE_STEP) & (p.max(1) > light - LIGHT_DROP) & (p[:, :6].mean(1) > light - NOT_FILM)
+    film = p[:, :18].max(1) > light - NOT_FILM  # 内側のどこかに素抜けが見えること。端の近くは、かぶって黒いことがある
+    ok = np.isfinite(p).all(1) & (step.max(1) > EDGE_STEP) & (p.max(1) > light - LIGHT_DROP) & film
     for _ in range(3):
         if ok.sum() < 20:
             return line
@@ -222,3 +231,84 @@ def follow(start: np.ndarray, quad: np.ndarray, edges: dict[str, float], hold: f
         q[list(lost), ax] += q[list(seen[0]), ax].mean() - seen[1]
         moved = True
     return cv2.perspectiveTransform(q[None], H)[0] if moved else None
+
+
+# ---------------------------------------------------------------- 光線漏れで黒くかぶった縁
+
+
+def _fogged(x: np.ndarray, band: Band) -> str:
+    """かぶっている側。端のすぐ内側が黒く、コマに近づくほど素抜けの明るさに戻る。
+
+    コマの縁をフィルムの端と取り違えた帯(黒い枠)では、端の内側は像なので、この形が長く続くことはまずない
+    """
+    u0, u1 = _span(band.H, x.shape[::-1])
+    if not np.isfinite([u0, u1]).all() or u1 - u0 > 20:
+        return ""
+    u, rim, out = np.linspace(u0, u1, 120), (1 - FILL[STRIP]) / 2, ""
+    for k, name in enumerate("TB" if band.along == "LR" else "LR"):
+        v0, v1 = (np.polyval(e, u) for e in band.ends)
+        end, way = (v0, v1 - v0) if k == 0 else (v1, v0 - v1)
+        p = []
+        for part in ((0.12, 0.2, 0.28), (0.6, 0.7, 0.8)):
+            uv = np.stack([np.tile(u, 3), np.concatenate([end + way * rim * r for r in part])], 1)
+            q = cv2.perspectiveTransform(uv[None], band.H)[0].astype(np.float32)
+            p.append(cv2.remap(x, q[:, :1], q[:, 1:], cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=np.nan).reshape(3, -1).mean(0))
+        seen = np.isfinite(p[0]) & np.isfinite(p[1])
+        if seen.sum() > 20 and np.mean((p[1] - p[0])[seen] > FOG[0]) > FOG[1]:
+            out += name
+    return out
+
+
+def _depth(quad: np.ndarray, band: Band, side: str) -> float:
+    """四角形の辺が、フィルムの端からどれだけ内側か。帯の幅に対する比"""
+    i = SIDES.index(side)
+    mid = quad[[[0, 3], [1, 2], [0, 1], [3, 2]][i]].mean(0)
+    u, v = cv2.perspectiveTransform(mid[None, None].astype(float), np.linalg.inv(band.H))[0, 0]
+    v0, v1 = (np.polyval(e, u) for e in band.ends)
+    return float((v - v0 if side in "LT" else v1 - v) / (v1 - v0))
+
+
+def allow_fog(a: Found, strips: list[Band]) -> None:
+    """かぶった縁に合わせて、得点を直す。端に乗った辺は減点し、コマの縁に合う辺では、かぶりのむらを減点しない"""
+    band = next((b for b in strips if b.fog), None)
+    if band is None or "fog" in a.notes:
+        return
+    n = dict(a.notes, fog="", on_end="")
+    before = rate(n)
+    n["rough"], n["level"], n["beyond"] = dict(n["rough"]), dict(n["level"]), list(n["beyond"])
+    rim, across_film = (1 - FILL[STRIP]) / 2, "TB" if band.along == "LR" else "LR"
+    for k in band.fog:
+        d = _depth(a.quad, band, k)
+        if abs(d) < ON_END:
+            n["on_end"] += k
+        elif abs(d - rim) < ON_END:
+            n["fog"] += k
+            n["rough"][k] = 0.0
+            # 長手方向の2辺を、かぶった側の角の先へ延ばした所
+            for j in (SIDES.index(s) for s in SIDES if s not in across_film):
+                n["beyond"][2 * j + (k in "RB")] = 0.0
+    if n["fog"]:  # かぶった側の外の明るさは、素抜けの明るさではない
+        level = [n["level"][k] for k in SIDES if k not in n["fog"]]
+        n["uneven"] = float(max(level) - min(level))
+    a.total += rate(n) - before - CUT * len(n["on_end"])
+    a.notes = n
+
+
+def first(small: np.ndarray, f: float, film: str | None = None) -> list[Found]:
+    """第1段。quad_finder.first の候補に、かぶった縁の内側へ合わせ直したものを足す"""
+    found = quad_finder.first(small, f, film)
+    if film != STRIP or not found:
+        return found
+    x = to_ln(small)
+    strips = [b for b in bands(x, f) if b.fog]
+    if not strips:
+        return found
+    more = []
+    for a in found[:FOGGED]:
+        q = stretched(a.quad, strips[0], FILL[STRIP], RATIOS)
+        if q is not None and (m := measure(x, q, f, film, CLOSE)) is not None:
+            more.append(m)
+    found = found + more
+    for a in found:
+        allow_fog(a, strips)
+    return ranked(found, min(x.shape))

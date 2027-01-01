@@ -28,7 +28,8 @@ def _reference(path):
 def _light(folder, path, m):
     from filmscan135.imaging.loader import encoded_gray, load_rgb
     from 代用画像 import _uv, fill_holes
-    from filmscan135.imaging.quad_finder import first, shrink
+    from filmscan135.imaging.quad_finder import shrink
+    from filmscan135.imaging.quad_strip import first
     out = folder / "images" / f"{path.stem}_light.jpg"
     gray = encoded_gray(load_rgb(path))
     cv2.imencode(".jpg", fill_holes(gray, m, *_uv(m, gray.shape)), [cv2.IMWRITE_JPEG_QUALITY, 97])[1].tofile(out)
