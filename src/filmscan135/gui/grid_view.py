@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 from PySide6.QtCore import QEvent, QObject, Qt, Signal
 from PySide6.QtWidgets import QAbstractItemView, QCheckBox, QComboBox, QListView, QListWidget, QVBoxLayout, QWidget
 
@@ -63,7 +65,8 @@ class GridView(QWidget):
         self.film.activated.connect(lambda _: controller.set_format(self.film.currentData()))
         self.size_slider = Slider(*CELL)
         self.size_slider.setValue(self._delegate.cell)
-        self.size_slider.setFixedWidth(130)
+        # Mac の書体は字の幅が広い。130 だと、いちばん小さいウィンドウで「パーフォレーションまで含める」が切れる
+        self.size_slider.setFixedWidth(110 if sys.platform == "darwin" else 130)
         self.size_slider.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.size_slider.valueChanged.connect(self._resize_cells)
         v = QVBoxLayout(self)

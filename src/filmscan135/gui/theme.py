@@ -78,6 +78,12 @@ QProgressBar::chunk {{ background:{FOCUS}; }}
 QToolTip {{ background:#111111; color:{TEXT}; border:1px solid {LINE}; }}
 QMessageBox,QDialogButtonBox {{ button-layout:1; }}  /* 実行するボタンを右に。書き出しの画面と同じ */
 """
+if sys.platform == "darwin":  # 枠のないボタンにも、Tab で移ったときの枠を付ける。Windows の見た目は変えない。枠の分だけ余白を減らし、大きさを保つ
+    STYLE += f"""
+QPushButton#tab:focus {{ border:1px solid {FOCUS}; padding:9px 15px; }}
+QPushButton#tab:checked:focus {{ border-bottom:2px solid {TEXT}; padding:9px 15px 10px 15px; }}
+QPushButton#primary:focus {{ border:2px solid {FOCUS}; padding:4px 10px; }}
+"""
 
 
 def dress(app: QApplication) -> None:

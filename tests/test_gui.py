@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 from gui_kit import HIGH1, HIGH2, HIGH3, HIGH4, NAMES, NOHOLE, SHIFT, TURNED, WEAK1, WEAK2, at, drag, hover, key, pause, settle, wait
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QImage, QShortcut
+from PySide6.QtGui import QColor, QImage, QShortcut
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QCheckBox, QFileDialog, QLabel, QMessageBox, QPushButton
 from samples import once
@@ -25,7 +25,7 @@ from filmscan135.app import roll_session
 from filmscan135.app.roll_session import Category
 from filmscan135.app.sidecar import NAME as SIDECAR
 from filmscan135.core.exceptions import SettingsSaveError
-from filmscan135.gui import export_dialog, main_window, parts, pictures, strings
+from filmscan135.gui import export_dialog, main_window, parts, pictures, strings, theme
 from filmscan135.gui.frame_delegate import names_in
 from filmscan135.gui.frame_list import FILTERS
 from filmscan135.gui.memory import Memory
@@ -1285,6 +1285,27 @@ def test_tab_reaches_every_control():
     """Mac の初期設定では、ボタンやスライダーに移らない"""
     gui_kit.app()
     assert QApplication.styleHints().tabFocusBehavior() == Qt.TabFocusBehavior.TabFocusAllControls
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Mac だけの見た目")
+def test_focus_is_visible_on_buttons_without_a_border(w):
+    """「全コマ」のタブと「書き出す…」にも、Tab で移ったときに青い枠が出る。大きさは変わらない"""
+    w.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, False)  # offscreen でも、有効なウィンドウでないとフォーカスが付かない
+    w.hide()
+    w.show()
+    w.activateWindow()
+    wait(w.isActiveWindow)
+    color = QColor(theme.FOCUS)
+    for b in (*w.tabs, w.export_button):
+        assert b.isEnabled()
+        shown = []
+        for focused in (False, True):
+            (b if focused else w.grid.grid).setFocus(Qt.FocusReason.TabFocusReason)
+            pause(0)
+            assert b.hasFocus() == focused
+            img = b.grab().toImage()
+            shown.append((img.pixelColor(img.width() // 2, 0) == color, b.sizeHint()))
+        assert [x[0] for x in shown] == [False, True] and shown[0][1] == shown[1][1], b.text()
 
 
 def test_python_versions_agree():
