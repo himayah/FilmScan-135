@@ -338,15 +338,17 @@ def unbounded(x: np.ndarray, quad: np.ndarray, aspect: float, level: dict[str, f
     """すぐ外に、フィルムの端(その先の光)も黒い枠も見えない辺。
 
     4x5のコマの外には、どの辺にもどちらかがある。見えなければ、像でなくフィルムの外形に合わせている。
-    外形と像は縦横比が1.4%しか違わず、比では分からない
+    外形と像は縦横比が1.4%しか違わず、比では分からない。写真の外は、枠の証拠に数えない。すぐ外が写っていない辺も挙げる
     """
     w, h = _size(aspect)
     H = _homography(quad, w, h)
     a, o = np.meshgrid((np.arange(24) + 0.5) / 24, np.arange(0.3, 2.5, 1 / 8), indexing="ij")
     out = ""
     for k, u, v in (("L", -o, a * h), ("R", w + o, a * h), ("T", a * w, -o), ("B", a * w, h + o)):
-        m = np.median(_look(x, H, u, v, DARK), 0) - level[k]
-        if m.max() < CUT_LIGHT[0] and m.min() > -0.5:
+        p = _look(x, H, u, v, np.nan)
+        p = p[:, np.isfinite(p).mean(0) >= 0.25]  # 辺の1/4以上が写っている距離だけで見る
+        m = np.nanmedian(p, 0) - level[k]
+        if not m.size or m.max() < CUT_LIGHT[0] and m.min() > -0.5:
             out += k
     return out
 
