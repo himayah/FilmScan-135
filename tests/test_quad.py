@@ -8,18 +8,19 @@ import cv2
 import numpy as np
 import pytest
 from PIL import Image
-from quad_synth import SHEET, Shot
+from quad_synth import FILM, SHEET, Shot
 
 from filmscan135.core.models import Confidence, EdgeSource, ToneSettings
 from filmscan135.imaging import constants as C
+from filmscan135.imaging import quad_finder, quad_strip
 from filmscan135.imaging import quad_pipeline as Q
 from filmscan135.imaging.lattice import film_to_px
 from filmscan135.imaging.loader import focal_35mm
 from filmscan135.imaging.pipeline import analyze_photo
 from filmscan135.imaging.quad_finder import SHEET as SHEET_FILM
-from filmscan135.imaging.quad_finder import STRIP, film_along, shrink, to_ln
-from filmscan135.imaging.quad_roll import NO_MATCH, WEAK_EDGE, Group, groups, off_group
-from filmscan135.imaging.quad_strip import bands
+from filmscan135.imaging.quad_finder import CLOSE, CUT, STRIP, film_along, measure, shrink, to_ln
+from filmscan135.imaging.quad_roll import AT_CUT, NO_MATCH, WEAK_EDGE, Group, _is_frame, groups, is_auto, off_group
+from filmscan135.imaging.quad_strip import allow_fog, bands, first
 from filmscan135.imaging.render import make_display_strip, outside_photo, render_export, render_preview, rough_positive
 from filmscan135.imaging.strip import cut_size, rim
 from filmscan135.imaging.tone import measure_tone
@@ -249,6 +250,75 @@ def test_fog_is_found_only_on_a_fogged_film(fogged, made):
 
     assert [sorted(fog(a)[0]) for a in fogged[1]] == [["B", "T"], ["B", "T"], ["L", "R"]]
     assert not any("".join(fog(made[0][n])) for n in SHOTS)  # 黒い枠(「枠」)でも、かぶりとはみなさない
+
+
+@pytest.fixture(scope="module")
+def rim_quads():
+    """かぶったコマの縮小画像と、コマの縁に合う四角形、フィルムの両端に乗った四角形"""
+    shot = Shot(seed=40, fog=1.4)
+    small, k = shrink(shot.render())
+    x, f, half = to_ln(small), shot.focal * k, shot.w / 2
+    ends = np.array([[[-half, -FILM / 2], [half, -FILM / 2], [half, FILM / 2], [-half, FILM / 2]]])
+    quads = shot.corners(), cv2.perspectiveTransform(ends, shot._matrix())[0]
+    return small, f, bands(x, f), [measure(x, (q + 0.5) * k - 0.5, f, STRIP, CLOSE) for q in quads]
+
+
+def test_score_on_a_fogged_rim(rim_quads):
+    """コマの縁に合う辺は、外がかぶっていても減点しない。フィルムの端に乗った辺は減点し、自動にもしない"""
+    small, _, strips, found = rim_quads
+    good, bad = (replace(a) for a in found)
+    for a in (good, bad):
+        allow_fog(a, strips)
+    assert sorted(good.notes["fog"]) == ["B", "T"] and not good.notes["on_end"]
+    assert min(found[0].notes["rough"][k] for k in "TB") > 0.5 and good.notes["rough"]["T"] == good.notes["rough"]["B"] == 0
+    assert sum(found[0].notes["beyond"]) > 1.5 and sum(good.notes["beyond"]) < 0.1
+    assert good.total > found[0].total + 2
+    assert sorted(bad.notes["on_end"]) == ["B", "T"] and not bad.notes["fog"]
+    assert bad.total == pytest.approx(found[1].total - 2 * CUT)
+    size = small.shape[::-1]
+    assert AT_CUT not in is_auto(found[1], found[1], [], size) and AT_CUT in is_auto(bad, bad, [], size)
+
+
+@pytest.mark.parametrize("confused", [False, True], ids=["フィルムだけ", "取り違えた帯が先"])
+def test_inner_edge_is_tried_on_a_fogged_film(rim_quads, monkeypatch, confused):
+    """フィルムの端に乗った四角形しか見つからなくても、内側のコマの縁に合わせ直したものを足す"""
+    small, f, (band, *_), (good, bad) = rim_quads
+    monkeypatch.setattr(quad_finder, "first", lambda *_: [replace(bad)])
+    if confused:  # 上の端はフィルム、下の端は、その外に置いた物差しの端
+        wide = np.array([[1.4, 0, 0], [0, 1.4, 0.2], [0, 0, 1]])
+        wrong = band._replace(H=band.H @ wide, ends=(np.array([0, 0, -0.5]), np.array([0, 0, 0.5])), fog="T")
+        monkeypatch.setattr(quad_strip, "bands", lambda *_: [wrong, band])
+    found = first(small, f, STRIP)
+    assert np.abs(found[0].quad - good.quad).max() < 0.15 * min(small.shape) / C.QUAD_SHORT
+
+
+def test_fogged_band_is_not_the_frame(rim_quads):
+    """フィルムの端に乗った四角形は、帯と同じ幅になる。かぶった帯なら本当のフィルムなので、捨てない"""
+    _, _, (band, *_), (_, bad) = rim_quads
+    assert band.fog and not _is_frame(band, [bad]) and _is_frame(band._replace(fog=""), [bad])
+
+
+def test_ruler_beside_a_fogged_film(tmp_path):
+    """フィルムの横の物差しも、縁が暗い帯に見える。写真の中央を含まないので、フィルムとはみなさない"""
+    def write(job):
+        i, shot = job
+        g = shot.render()
+        top = np.flatnonzero(g[:, 40] < 200).max() + 28
+        g[top:-12], g[top:top + 7], g[-15:-12] = 120, 35, 60
+        g[top + 7:top + 60, ::14] = 30  # 目盛り
+        im, e = Image.fromarray(g).convert("RGB"), Image.Exif()
+        e.get_ifd(0x8769)[0xA405] = 26
+        im.save(tmp_path / f"{i}.jpg", quality=95, exif=e)
+        return analyze_photo(tmp_path / f"{i}.jpg", C.BROWNIE)[0]
+
+    shots = [Shot(56.0, seed=s, fog=1.4, view=2.5, shift=(0.0, -17.0), tilt=(0.5, -0.5), angle=a) for s, a in ((40, 0.6), (41, -0.8), (42, 0.3))]
+    with ThreadPoolExecutor(3) as ex:
+        found = list(ex.map(write, enumerate(shots)))
+    known = Q.compute_groups(found)
+    assert [g.n for g in known] == [3]
+    for a, shot in zip(found, shots):
+        d = Q.decide(a, known)
+        assert d.confidence is Confidence.HIGH and off_by(d, shot) < 0.15
 
 
 # ---------------------------------------------------------------- 焦点距離

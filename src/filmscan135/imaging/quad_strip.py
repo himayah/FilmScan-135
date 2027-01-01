@@ -85,7 +85,10 @@ def _plane(p: np.ndarray, q: np.ndarray, f: float, c: np.ndarray) -> np.ndarray 
 
 
 def bands(x: np.ndarray, f: float) -> list[Band]:
-    """フィルムの両端が見える帯。x は縮小画像の対数、f はその焦点距離"""
+    """フィルムの両端が見える帯。x は縮小画像の対数、f はその焦点距離。
+
+    狙いのコマは写真の中央を含むので、中央を含まない帯(横に置いた物差しなど)は数えない
+    """
     r = FILM_PX / max(x.shape)
     small = cv2.resize(x, None, fx=r, fy=r, interpolation=cv2.INTER_AREA)
     light = float(np.percentile(small, 99))
@@ -105,7 +108,7 @@ def bands(x: np.ndarray, f: float) -> list[Band]:
         if any(along == k[0] and abs(left - k[1]) < 0.06 * width and abs(left + width - k[1] - k[2]) < 0.06 * width for k in kept):
             continue
         H = _plane(*((z + 0.5) / r - 0.5 for z in lines), f, c)
-        if H is not None:
+        if H is not None and abs(cv2.perspectiveTransform(c[None, None], np.linalg.inv(H))[0, 0, 1]) < 0.5:
             kept.append((along, left, width))
             b = Band(H, tuple(_bowed(x, H, v, light, EDGE_REACH / width) for v in (-0.5, 0.5)), along, score)
             out.append(b._replace(fog=_fogged(x, b)))
@@ -270,9 +273,11 @@ def _depth(quad: np.ndarray, band: Band, side: str) -> float:
 
 def allow_fog(a: Found, strips: list[Band]) -> None:
     """かぶった縁に合わせて、得点を直す。端に乗った辺は減点し、コマの縁に合う辺では、かぶりのむらを減点しない"""
-    band = next((b for b in strips if b.fog), None)
-    if band is None or "fog" in a.notes:
+    strips = [b for b in strips if b.fog]
+    if not strips or "fog" in a.notes:
         return
+    # 片方の端を、横の物差しなどと取り違えた帯もある。四角形の幅が、コマの縁か、フィルムの端に合う帯で見る
+    band = min(strips, key=lambda b: min(abs(share(a.quad, b)[1] - r) for r in (FILL[STRIP], 1.0)))
     n = dict(a.notes, fog="", on_end="")
     before = rate(n)
     n["rough"], n["level"], n["beyond"] = dict(n["rough"]), dict(n["level"]), list(n["beyond"])
@@ -304,10 +309,11 @@ def first(small: np.ndarray, f: float, film: str | None = None) -> list[Found]:
     if not strips:
         return found
     more = []
-    for a in found[:FOGGED]:
-        q = stretched(a.quad, strips[0], FILL[STRIP], RATIOS)
-        if q is not None and (m := measure(x, q, f, film, CLOSE)) is not None:
-            more.append(m)
+    for b in strips:
+        for a in found[:FOGGED]:
+            q = stretched(a.quad, b, FILL[STRIP], RATIOS)
+            if q is not None and (m := measure(x, q, f, film, CLOSE)) is not None:
+                more.append(m)
     found = found + more
     for a in found:
         allow_fog(a, strips)

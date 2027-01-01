@@ -196,7 +196,10 @@ def _curled(x: np.ndarray, pool: list[Found], f: float, known: list[Group]) -> l
 
 
 def _is_frame(band: Band, found: list[Found]) -> bool:
-    """帯が、フィルムでなくコマそのものか。黒い枠で外の光が隠れていると、素抜けを光と見て、コマの縁を拾う"""
+    """帯が、フィルムでなくコマそのものか。黒い枠で外の光が隠れていると、素抜けを光と見て、コマの縁を拾う。
+
+    かぶった帯を除くのは念のため。四角形がフィルムの端に乗っても、帯を捨てないようにする(今ある写真では、結果は変わらない)
+    """
     return not band.fog and any(min(a.notes["edges"]) >= 0.5 and share(a.quad, band)[1] > WHOLE for a in found[:3])
 
 
@@ -277,7 +280,7 @@ def is_auto(final: Found, picked: Found, known: list[Group], size) -> list[str]:
         why.append(BAD_WIDTH)
     if n["unbounded"]:
         why.append(FILM_OUTLINE)
-    if n["cut"] or final.notes["cut"] or n.get("on_end"):
+    if n["cut"] or final.notes["cut"] or n.get("on_end"):  # on_end は念のため。今ある写真では、ほかの理由でも止まる
         why.append(AT_CUT)
     if n["uneven"] > 0.25:
         why.append(UNEVEN)
