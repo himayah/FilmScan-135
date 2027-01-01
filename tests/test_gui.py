@@ -1287,7 +1287,6 @@ def test_tab_reaches_every_control():
     assert QApplication.styleHints().tabFocusBehavior() == Qt.TabFocusBehavior.TabFocusAllControls
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="Mac だけの見た目")
 def test_focus_is_visible_on_buttons_without_a_border(w):
     """「全コマ」のタブと「書き出す…」にも、Tab で移ったときに青い枠が出る。大きさは変わらない"""
     w.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, False)  # offscreen でも、有効なウィンドウでないとフォーカスが付かない
