@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..app.roll_session import Category
+from ..imaging.loader import SUFFIXES
 from . import strings, theme
 from .controller import Controller
 from .export_dialog import ExportDialog
@@ -172,9 +173,10 @@ class MainWindow(QMainWindow):
         recent = self._memory.recent
         session = self.controller.session
         start = session.folder.parent if session else recent[0].parent if recent else Path.home()
-        chosen = QFileDialog.getExistingDirectory(self, "写真のフォルダを開く", str(start))
-        if chosen:
-            self.open_folder(Path(chosen))
+        dialog = photo_dialog(self, start)
+        if dialog.exec():
+            self.open_folder(Path(dialog.selectedFiles()[0]).parent)
+        dialog.deleteLater()
 
     def open_folder(self, folder: Path) -> None:
         if not self._saved("フォルダを切り替える") or not self.controller.open_folder(folder):
@@ -314,6 +316,18 @@ class MainWindow(QMainWindow):
             ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(int(self.winId())), 20, ctypes.byref(on), 4)
         except (AttributeError, OSError) as ex:
             log.info("タイトルバーの色を変えられない: %s", ex)
+
+
+def photo_dialog(parent: QWidget | None, start: Path) -> QFileDialog:
+    """写真を1枚選んでもらう画面。開くのは、その写真のフォルダ。
+
+    フォルダを選ぶ画面は、Windows では中の写真が見えない。Mac では題が出ないので、することはボタンでも示す
+    """
+    d = QFileDialog(parent, strings.PICK_PHOTO, str(start))
+    d.setFileMode(QFileDialog.FileMode.ExistingFile)
+    d.setNameFilter(f"写真 ({' '.join(f'*{s}' for s in SUFFIXES)})")  # 大文字と小文字は、どちらの OS でも区別されない
+    d.setLabelText(QFileDialog.DialogLabel.Accept, strings.OPEN_FOLDER)
+    return d
 
 
 def _centered(*items) -> QWidget:

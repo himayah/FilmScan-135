@@ -76,6 +76,7 @@ QScrollBar::add-line,QScrollBar::sub-line {{ height:0; }}
 QProgressBar {{ border:0; background:{RAISED}; }}
 QProgressBar::chunk {{ background:{FOCUS}; }}
 QToolTip {{ background:#111111; color:{TEXT}; border:1px solid {LINE}; }}
+QMessageBox,QDialogButtonBox {{ button-layout:1; }}  /* 実行するボタンを右に。書き出しの画面と同じ */
 """
 
 
@@ -83,6 +84,7 @@ def dress(app: QApplication) -> None:
     app.setStyle("Fusion")
     if sys.platform == "darwin":  # タイトルバーと、フォルダを選ぶ画面も暗くする
         app.styleHints().setColorScheme(Qt.ColorScheme.Dark)
+    app.styleHints().setTabFocusBehavior(Qt.TabFocusBehavior.TabFocusAllControls)  # Mac の初期設定では、ボタンやスライダーに Tab で移れない
     p, role = QPalette(), QPalette.ColorRole
     for r, color in ((role.Window, PANEL), (role.Base, "#151515"), (role.Button, RAISED), (role.Text, TEXT),
                      (role.WindowText, TEXT), (role.ButtonText, TEXT), (role.Highlight, SELECTED),

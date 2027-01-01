@@ -18,14 +18,14 @@ from gui_kit import HIGH1, HIGH2, HIGH3, HIGH4, NAMES, NOHOLE, SHIFT, TURNED, WE
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QImage, QShortcut
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QCheckBox, QLabel, QPushButton
+from PySide6.QtWidgets import QApplication, QCheckBox, QFileDialog, QLabel, QMessageBox, QPushButton
 from samples import once
 
 from filmscan135.app import roll_session
 from filmscan135.app.roll_session import Category
 from filmscan135.app.sidecar import NAME as SIDECAR
 from filmscan135.core.exceptions import SettingsSaveError
-from filmscan135.gui import export_dialog, main_window, pictures, strings
+from filmscan135.gui import export_dialog, main_window, parts, pictures, strings
 from filmscan135.gui.frame_delegate import names_in
 from filmscan135.gui.frame_list import FILTERS
 from filmscan135.gui.memory import Memory
@@ -1234,6 +1234,67 @@ def test_other_errors_at_the_start_are_reported(local_data):
     assert "起動に失敗" in (local_data / "logs" / "filmscan135.log").read_text("utf-8")
 
 
+# ---------------------------------------------------------------- Windows と Mac で、同じ手順にする
+
+
+def test_choosing_a_photo_opens_its_folder(opener, folder, monkeypatch):
+    """フォルダを選ぶ画面は、Windows では中の写真が見えないので、写真を1枚選んでもらう"""
+    w, seen = opener(), []
+
+    def choose(d, result):
+        seen.append(d)
+        assert d.fileMode() == QFileDialog.FileMode.ExistingFile
+        assert d.labelText(QFileDialog.DialogLabel.Accept) == "このフォルダを開く"
+        for name in ("*.heic", "*.jpg", "*.jpeg", "*.tif", "*.png"):
+            assert name in d.nameFilters()[0]
+        return result
+
+    monkeypatch.setattr(QFileDialog, "selectedFiles", lambda d: [str(folder / HIGH2)])
+    monkeypatch.setattr(QFileDialog, "exec", lambda d: choose(d, 0))
+    w.open_button.click()
+    assert len(seen) == 1 and w.controller.session is None  # やめたとき
+    monkeypatch.setattr(QFileDialog, "exec", lambda d: choose(d, 1))
+    w.open_button.click()
+    settle(w)
+    assert len(seen) == 2 and w.controller.session.folder == folder and names_in(w.grid.grid) == NAMES
+
+
+def test_questions_look_the_same(monkeypatch):
+    """OS の警告の画面を使わず、実行するボタンを右に置く。Enter と Esc は、やめる方"""
+    gui_kit.app()
+    seen = []
+
+    def look(box):
+        box.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        box.show()
+        pause(0)
+        assert box.testOption(QMessageBox.Option.DontUseNativeDialog)
+        buttons = sorted(box.buttons(), key=lambda b: b.mapTo(box, QPoint(0, 0)).x())
+        chosen = [b and b.text() for b in (box.defaultButton(), box.escapeButton())]  # 閉じると、ボタンも消える
+        seen.append(([b.text() for b in buttons], chosen))
+        box.hide()
+
+    monkeypatch.setattr(QMessageBox, "exec", look)
+    assert not parts.ask(None, "中止しますか?", "中止する", "続ける")
+    assert seen.pop() == (["続ける", "中止する"], ["続ける", "続ける"])
+    parts.tell(None, "開けませんでした。")
+    assert len(seen.pop()[0]) == 1
+
+
+def test_tab_reaches_every_control():
+    """Mac の初期設定では、ボタンやスライダーに移らない"""
+    gui_kit.app()
+    assert QApplication.styleHints().tabFocusBehavior() == Qt.TabFocusBehavior.TabFocusAllControls
+
+
+def test_python_versions_agree():
+    """起動.bat、起動.command、pyproject.toml が求める Python の版"""
+    root = Path(__file__).parents[1]
+    for name in ("起動.bat", "起動.command"):
+        assert "not (3, 12) <= sys.version_info[:2] <= (3, 14)" in (root / name).read_text("utf-8")
+    assert 'requires-python = ">=3.12"' in (root / "pyproject.toml").read_text("utf-8")
+
+
 # ---------------------------------------------------------------- 起動.bat、起動.command
 
 MAC = sys.platform == "darwin"
@@ -1288,6 +1349,6 @@ def test_launcher_prepares_when_libraries_differ(launcher, ready):
     finally:
         shutil.copy(launcher / "requirements.lock", lock)
     # Mac では、できている .venv の Python を使って先へ進み、pip がないので止まる
-    reason = "準備に失敗しました" if MAC else "Python 3.11 以降が見つかりませんでした"
+    reason = "準備に失敗しました" if MAC else "Python(3.12、3.13、3.14)が見つかりませんでした"
     assert code == 1 and "準備をしています" in out and reason in out
     assert not (launcher / "started.txt").exists()

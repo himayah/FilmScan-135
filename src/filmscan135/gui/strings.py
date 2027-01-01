@@ -17,12 +17,11 @@ from ..imaging.quad_pipeline import NO_QUAD
 APP = "filmscan135"
 # Qt は、Mac では Ctrl の指定を ⌘ キーに読み替える。画面の文言も合わせる
 CTRL, CTRL_KEY = ("⌘", "⌘") if sys.platform == "darwin" else ("Ctrl+", "Ctrl")
-SELECT = "コマを選んで向きをそろえます(Ctrl+Aで全部)"
-SELECT_TIP = (f"Shift か {CTRL_KEY} を押しながらクリックすると、続けて選べます。\n"
+SELECT = "コマを選んで回せます"  # Mac の書体は字の幅が広い。長いと、いちばん小さいウィンドウに入りきらない
+SELECT_TIP = (f"{CTRL}A で、全部のコマを選べます。\n"
+              f"Shift か {CTRL_KEY} を押しながらクリックすると、続けて選べます。\n"
               "ダブルクリックか Enter で、1コマずつの画面に移ります")
-if sys.platform == "darwin":  # Mac の書体は字の幅が広く、長い文は、いちばん小さいウィンドウに入りきらない
-    SELECT = "コマを選んで回せます"
-    SELECT_TIP = f"{CTRL}A で、全部のコマを選べます。\n{SELECT_TIP}"
+PICK_PHOTO, OPEN_FOLDER = "フォルダの中の写真を、どれか1枚選んでください", "このフォルダを開く"
 
 LABELS = {
     Category.ANALYZING: "解析中",
@@ -56,7 +55,7 @@ CORNERS, CORNERS_DONE = "四隅で直す", "仕上がりを見る"
 CORNERS_TIP = "元の写真の上で、コマの四隅に丸を合わせます。\n大まかに置けば、近くの縁に自動で合います。"
 TONE_ALL_LATER = "ハーフ判では、すべての写真の解析が終わると使えます。"
 FORMATS = "対応する形式: HEIC、JPEG、PNG、TIFF"
-CONDITIONS = """<p>スマートフォンで撮った、白黒ネガの写真のフォルダを選んでください。<br>1つのフォルダを、1本のフィルムとして扱います。</p>
+CONDITIONS = """<p>スマートフォンで撮った、白黒ネガの写真を、どれか1枚選んでください。同じフォルダの写真を、すべて開きます。<br>1つのフォルダを、1本のフィルムとして扱います。</p>
 <p>きれいに切り出すための撮り方(135):</p>
 <ul>
 <li>フィルムの両側の送り穴を写す(片側4個以上)</li>

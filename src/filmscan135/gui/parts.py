@@ -80,7 +80,7 @@ class Slider(QSlider):
 
 def ask(parent: QWidget | None, text: str, yes: str, no: str) -> bool:
     """2つの選択肢から選んでもらう。閉じたときは no"""
-    box = QMessageBox(QMessageBox.Icon.Question, strings.APP, text, parent=parent)
+    box = _box(QMessageBox.Icon.Question, text, parent)
     accept = box.addButton(yes, QMessageBox.ButtonRole.AcceptRole)
     refuse = box.addButton(no, QMessageBox.ButtonRole.RejectRole)
     box.setDefaultButton(refuse)
@@ -90,4 +90,13 @@ def ask(parent: QWidget | None, text: str, yes: str, no: str) -> bool:
 
 
 def tell(parent: QWidget | None, text: str) -> None:
-    QMessageBox(QMessageBox.Icon.Warning, strings.APP, text, QMessageBox.StandardButton.Ok, parent).exec()
+    box = _box(QMessageBox.Icon.Warning, text, parent)
+    box.addButton(QMessageBox.StandardButton.Ok)
+    box.exec()
+
+
+def _box(icon: QMessageBox.Icon, text: str, parent: QWidget | None) -> QMessageBox:
+    """Mac でも OS の警告の画面を使わない。ボタンの並びは theme で決め、どちらの OS でも同じにする"""
+    box = QMessageBox(icon, strings.APP, text, parent=parent)
+    box.setOption(QMessageBox.Option.DontUseNativeDialog)
+    return box

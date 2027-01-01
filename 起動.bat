@@ -23,7 +23,8 @@ echo.
 
 where python >nul 2>nul
 if errorlevel 1 goto :no_python
-python -c "import sys; sys.exit(sys.version_info < (3, 11))"
+rem The pinned numpy and PySide6 support Python 3.12 to 3.14 only.
+python -c "import sys; sys.exit(not (3, 12) <= sys.version_info[:2] <= (3, 14))"
 if errorlevel 1 goto :no_python
 
 rem Windows limits a path to 260 characters, and PySide6 has files 151 characters deep.
@@ -47,8 +48,10 @@ start "" ".venv\Scripts\pythonw.exe" -m filmscan135 %*
 exit
 
 :no_python
-echo [エラー] Python 3.11 以降が見つかりませんでした。
-echo Python を入れるときに「Add python.exe to PATH」にチェックを入れてから、
+echo [エラー] このアプリで使える Python(3.12、3.13、3.14)が見つかりませんでした。
+echo 3.15 以降は新しすぎて、必要なライブラリがまだ対応していないので使えません。
+echo https://www.python.org/downloads/windows/ から Python 3.14 を入れてください。
+echo 入れるときに「Add python.exe to PATH」にチェックを入れてから、
 echo もう一度このファイルをダブルクリックしてください。
 echo.
 pause
