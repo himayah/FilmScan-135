@@ -58,10 +58,11 @@ def focal_35mm(path: Path) -> float | None:
         if path.suffix.lower() in HEIF_SUFFIXES:
             exif = Image.Exif()
             exif.load(pillow_heif.open_heif(str(path)).info.get("exif") or b"")
+            found = exif.get_ifd(_EXIF_IFD)
         else:
             with Image.open(path) as im:
-                exif = im.getexif()
-        value = float(exif.get_ifd(_EXIF_IFD).get(_FOCAL_35MM) or 0)
+                found = im.getexif().get_ifd(_EXIF_IFD)  # TIFF では、ファイルを閉じると読めない
+        value = float(found.get(_FOCAL_35MM) or 0)
     except Exception as ex:  # 壊れた記録では、ライブラリからさまざまな例外が出る。なくても処理できる
         log.warning("%s 焦点距離を読めない: %s: %s", path.name, type(ex).__name__, ex)
         return None

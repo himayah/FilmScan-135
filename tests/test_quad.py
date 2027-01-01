@@ -182,6 +182,8 @@ def test_focal_length(tmp_path):
     for name, exif in (("a.jpg", e), ("a.png", e), ("b.jpg", Image.Exif())):
         im.save(tmp_path / name, exif=exif.tobytes())
     assert focal_35mm(tmp_path / "a.jpg") == focal_35mm(tmp_path / "a.png") == 24 and focal_35mm(tmp_path / "b.jpg") is None
+    im.save(tmp_path / "a.tif", exif=e.tobytes())
+    assert focal_35mm(tmp_path / "a.tif") == 24
     e.get_ifd(0x8769)[0xA405] = 0  # 分からないという印
     im.save(tmp_path / "c.jpg", exif=e)
     (tmp_path / "d.heic").write_bytes(b"x")

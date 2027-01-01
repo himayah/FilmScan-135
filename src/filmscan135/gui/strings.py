@@ -69,6 +69,7 @@ CONDITIONS = """<p>スマートフォンで撮った、白黒ネガの写真の�
 
 _DRAG = "枠が合っていれば確定、ずれていれば枠を左右にドラッグして合わせてください。"
 _EDGES = "枠が合っていれば確定、ずれていれば枠の辺を動かして合わせてください。"
+_CORNERS = "コマの四隅に丸を合わせてください。大まかに置けば、近くの縁に自動で合います。"
 _QUADS = "枠が合っていれば確定、違っていれば「次の候補」か「四隅で直す」で合わせてください。"
 
 # 判定の理由 → (何が起きているか, 次にすること)。次にすることがあるものは、要確認の理由
@@ -152,7 +153,9 @@ def _reason(reasons: Sequence[str], review: bool) -> tuple[str, str] | None:
 def _no_box(frame: Frame) -> str:
     a = frame.analysis
     if NO_QUAD in frame.auto.reasons:
-        return "コマの四辺を見つけられませんでした。コマの四隅に丸を合わせてください。大まかに置けば、近くの縁に自動で合います。"
+        return "コマの四辺を見つけられませんでした。" + _CORNERS
+    if a.focal is not None and frame.auto.box is None:  # 計算の失敗。四隅を指定すれば、自動の判定がなくても切り出せる
+        return "枠を自動で決める計算に失敗しました。" + _CORNERS
     if a.size is None:
         return f"{a.error}。ファイルが壊れていないか確かめてください。"
     if frame.auto.confidence is Confidence.FAILED and a.map is None:

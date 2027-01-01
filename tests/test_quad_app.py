@@ -2,6 +2,8 @@
 
 import json
 import shutil
+import signal
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from threading import Event
@@ -172,7 +174,18 @@ def test_failed_decision_does_not_stop_others(folder, made, monkeypatch):
     s.set_roll(film_format="120")
     finish(s, made)
     assert s.box(GOOD) is None and s.category(GOOD) is Category.REVIEW and s.box(ALONE) is not None
-    assert not s.can_step(GOOD) and s.jobs(GOOD) == []
+    assert not s.can_step(GOOD) and s.jobs(GOOD) == [] and not s.can_edit(GOOD)
+    text = strings.explain(Category.REVIEW, s.frame(GOOD))
+    assert "計算に失敗" in text and "四隅に丸" in text and "開き直す" not in text
+    # 四隅を指定すれば、自動の判定がなくても直せる
+    assert s.set_quad(GOOD, corners(GOOD, 4.0))
+    redecide(s)
+    assert s.box(GOOD) is None  # まだ失敗する
+    monkeypatch.setattr(batch.quad_pipeline, "decide", real)
+    (job,) = s.jobs(GOOD)  # 開き直すと、もう一度計算する
+    assert s.finish_decision(job, job.run()) and s.box(GOOD) is not None and s.category(GOOD) is Category.REVIEW
+    assert s.set_edge(GOOD, "L", 0.5) and s.approve(GOOD) and s.category(GOOD) is Category.APPROVED
+    assert GOOD in [j.analysis.frame_id for j in s.export_plan(include_unreviewed=False).jobs]
     s.close()
 
 
@@ -232,6 +245,23 @@ def test_cli(folder, tmp_path, capsys):
     assert sorted(p.name for p in out.iterdir()) == ["A_positive.jpg", "B_positive.jpg", "C_positive.jpg"]
     with pytest.raises(SystemExit):
         cli.main([str(folder), "--120", "--half"])
+
+
+def test_cli_is_cancelled_while_deciding(folder, tmp_path, capsys, monkeypatch):
+    """枠を決めている間の Ctrl+C でも、残りをやめて止まる"""
+    real, seen = Workers.decide, []
+
+    def decide(self, analyses, strips, known, cancel=None):
+        signal.raise_signal(signal.SIGINT)
+        for name, d in real(self, analyses, strips, known, cancel):
+            seen.append(d)
+            yield name, d
+
+    monkeypatch.setattr(Workers, "decide", decide)
+    out = tmp_path / "out"
+    assert cli.main([str(folder), "--120", "--out", str(out), "--jobs", "1"]) == 1
+    text = capsys.readouterr().out
+    assert seen == [None] * len(NAMES) and "中止しました。書き出したファイルはありません" in text and "自動" not in text and not out.exists()
 
 
 # ---------------------------------------------------------------- 画面
@@ -348,6 +378,28 @@ def test_progress_while_deciding(w, monkeypatch):
     assert not c.deciding
     settle(w)
     assert seen == [(True, strings.DECIDING)] and not c.deciding
+
+
+def test_progress_after_stopping(w, monkeypatch):
+    """中止した後も、読み終えた分の枠を決める間は、そう示す"""
+    c, seen = w.controller, []
+    workers, real, analyze, gate = c._workers, c._workers.decide, c._workers.analyze, threading.Event()
+
+    def first_only(paths, cancel=None, *a):
+        yield next(iter(analyze(paths, cancel, *a)))
+        cancel.wait(10)
+
+    monkeypatch.setattr(workers, "analyze", first_only)
+    monkeypatch.setattr(workers, "decide", lambda *a: (seen.append((c.deciding, c.stopping)), gate.wait(10), real(*a))[2])
+    c.reanalyze()
+    wait(lambda: c.progress[0] == 1)
+    assert not c.deciding and w.stop.isVisibleTo(w)
+    c.stop_analysis()
+    wait(lambda: seen)
+    assert seen == [(True, True)] and w.count.text() == strings.DECIDING and not w.stop.isVisibleTo(w)
+    gate.set()
+    wait(lambda: not c.session.analyzing)
+    assert len(c.session.not_analyzed) == len(NAMES) - 1 and not c.deciding and not c.stopping
 
 
 def test_choosing_the_film_in_the_menu(w, made):

@@ -194,6 +194,7 @@ class Controller(QObject):
             if error is not None:
                 self.error.emit(_reason(error))
             job = s.settle_job(self._workers)
+            self.progress_changed.emit()
             self._decisions.submit(job.run, lambda result, ex: self._settled(s, job, result, ex))
 
         self._batch.start(work, item, done)
@@ -233,9 +234,8 @@ class Controller(QObject):
 
     @property
     def deciding(self) -> bool:
-        """全部の写真を読み終え、枠を決めている。135ではすぐ終わるが、送り穴のないフィルムでは数秒以上かかる。中止はできない"""
-        done, total = self.progress
-        return self.session.analyzing and self.session.by_quad and done == total
+        """写真を読み終え(中止を含む)、枠を決めている。135ではすぐ終わるが、送り穴のないフィルムでは数秒以上かかる。中止はできない"""
+        return self.session.by_quad and self.session.settling
 
     def shutdown(self) -> None:
         """裏の計算を止める。設定は保存しない"""

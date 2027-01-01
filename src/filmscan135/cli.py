@@ -138,7 +138,10 @@ def _run(o: argparse.Namespace, photos: list[Path], settings: RollSettings, out:
         if cancel.is_set():
             print("中止しました。書き出したファイルはありません")
             return 1
-        frames, roll = _decide([a for p in photos for a in found[p.name]], strips, workers)
+        frames, roll = _decide([a for p in photos for a in found[p.name]], strips, workers, cancel)
+        if cancel.is_set():  # 判定していないコマがある
+            print("中止しました。書き出したファイルはありません")
+            return 1
         _report(frames, roll, o.film)
         plan = plan_export(o.folder, photos, frames, settings, include_unreviewed=o.include_unreviewed)
         sheet = ContactSheet(o.folder, plan.jobs, settings)
@@ -169,9 +172,9 @@ def _run(o: argparse.Namespace, photos: list[Path], settings: RollSettings, out:
     return 1 if plan.no_frame or sheet.error or count[ExportStatus.FAILED] or count[ExportStatus.CANCELLED] else 0
 
 
-def _decide(items, strips: StripStore, workers: Workers | None = None):
+def _decide(items, strips: StripStore, workers: Workers | None = None, cancel: Event | None = None):
     """ロール値と、全コマの判定。判定の計算に失敗したコマは「失敗」になり、ほかのコマは続ける"""
-    settled = SettleJob(0, 0, tuple(items), {}, strips, workers and (lambda: nullcontext(workers))).run()
+    settled = SettleJob(0, 0, tuple(items), {}, strips, workers and (lambda: nullcontext(workers)), cancel).run()
     return [Frame(placed(a, d), d, d) for a in items for d in [settled.auto[a.frame_id]]], settled.roll
 
 

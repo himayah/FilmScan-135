@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 
 import numpy as np
@@ -104,6 +105,7 @@ class SettleJob:
     centers: dict[str, Place]
     strips: StripStore
     workers: Callable[[], Workers] | None = None  # 子プロセスの組を作る関数。送り穴のないフィルムの判定に使う。None=使わない
+    cancel: Event | None = None  # 立てると、送り穴のないフィルムの、残りの判定をやめる。結果は使えない
 
     def run(self) -> Settled:
         if any(a.format and a.format.film for a in self.analyses):
@@ -124,9 +126,10 @@ class SettleJob:
             found = ((a.frame_id, _decide(self.strips, a, known, None)) for a in self.analyses)
             auto |= {name: d for name, d in found if d}
         elif not self.strips.closed:
-            closed = SimpleNamespace(is_set=lambda: self.strips.closed)  # フォルダを閉じたら、残りをやめる
+            # フォルダを閉じるか、中止したら、残りをやめる
+            stop = SimpleNamespace(is_set=lambda: self.strips.closed or self.cancel is not None and self.cancel.is_set())
             with self.workers() as w:
-                auto |= {name: d for name, d in w.decide(self.analyses, self.strips, known, closed) if d}
+                auto |= {name: d for name, d in w.decide(self.analyses, self.strips, known, stop) if d}
         made = {a.frame_id: {at: d} for a in self.analyses
                 if (at := self.centers.get(a.frame_id)) and (d := _decide(self.strips, a, known, at))}
         return Settled(known, auto, made)
@@ -432,6 +435,11 @@ class RollSession:
         return self.roll is not None and not self.analyzing
 
     @property
+    def settling(self) -> bool:
+        """写真の解析が終わり(中止を含む)、ロール値と枠を決めている"""
+        return self.analyzing and not self._collecting
+
+    @property
     def not_analyzed(self) -> list[str]:
         return [n for n, f in self._frames.items() if f.analysis is None]
 
@@ -541,8 +549,10 @@ class RollSession:
 
     @staticmethod
     def _decidable(f: _State) -> bool:
-        """位置を指定して判定できる"""
-        return f.auto is not None and f.auto is not _BROKEN and (f.analysis.map is not None or f.analysis.focal is not None)
+        """位置を指定して判定できる。送り穴のないフィルムでは、自動の判定の計算に失敗していても、四隅だけで判定できる"""
+        if f.auto is None:
+            return False
+        return f.analysis.focal is not None or f.auto is not _BROKEN and f.analysis.map is not None
 
     def _movable(self, f: _State) -> bool:
         """コマの並びに沿って動かせる"""

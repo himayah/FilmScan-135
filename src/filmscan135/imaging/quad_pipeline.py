@@ -14,7 +14,6 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from ..core.exceptions import LatticeError
 from ..core.models import (
     Confidence,
     EdgeCurve,
@@ -53,10 +52,6 @@ NO_QUAD = "コマの四辺を見つけられませんでした"
 _MIDDLE = C.ROW_GAP / 2  # 座標の原点は、コマの中心が (0, ここ)。135と同じ未露光面の式(tone._terms)を使えるように
 
 Quad = Sequence[tuple[float, float]]
-
-
-class QuadError(LatticeError):
-    user_message = NO_QUAD
 
 
 # ---------------------------------------------------------------- 第1パス
