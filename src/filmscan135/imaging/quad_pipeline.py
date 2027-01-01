@@ -30,6 +30,7 @@ from .loader import encoded_gray, focal_35mm, load_rgb
 from .quad_finder import (
     SHEET,
     SIDES,
+    STRIP,
     Found,
     _size,
     film_along,
@@ -211,6 +212,12 @@ def _by_hand(a: FrameAnalysis, quad: Quad) -> FrameDecision:
         curled = refine(a.strip, q, a.focal * scale, reach=C.QUAD_SNAP, hold=C.STRONG, wide=True)
         if min(score for _, score in curled[1].values()) >= C.QUAD_SNAP_CURLED:
             got = curled
+    if film == STRIP and np.isfinite(got[0]).all() and valid_quad(got[0]):
+        # 弓が吸着の範囲を超える辺は、ほぼ直線のまま像に食い込む。縁の近くまで来たので、自動と同じ範囲で測り直す。
+        # 4x5では、すぐ外の外形へ飛んで、正しい枠まで崩れる
+        again = refine(a.strip, got[0], a.focal * scale, hold=C.STRONG)
+        if all(again[1][k][1] >= got[1][k][1] - 1e-6 for k in SIDES):
+            got = again
     found, curves = got[0], got[1]
     if not np.isfinite(found).all() or not valid_quad(found):  # つぶれた四角形では、縁を測れない
         found, curves = q, {k: (0.0, 0.0) for k in SIDES}

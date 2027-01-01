@@ -219,6 +219,18 @@ def test_failure_of_the_roll_values(opener, folder, answers, monkeypatch):
     assert s.category(HIGH1) is Category.AUTO and s.category(HIGH2) is Category.EXCLUDED and not w.resume.isVisible()
 
 
+def test_strip_finished_after_the_analysis_was_discarded(w):
+    """帯を計算している間に解析の結果を捨てても、止まらない。帯は使わない"""
+    show(w, HIGH1)
+    c, s = w.controller, w.controller.session
+    strip = c.pictures.strip(HIGH1)
+    assert strip is not None
+    c.pictures._strips.clear()
+    s.discard_analysis()
+    c.pictures._take(HIGH1, pictures._Made(strip))
+    assert c.pictures.strip(HIGH1) is None and HIGH1 not in c.pictures._strips
+
+
 def test_failure_of_the_roll_values_without_the_folder(w, answers, monkeypatch):
     """同じときにフォルダも読めない(USBメモリを抜いた、など)。止まらずに戻る。知らせは残り、閉じたものは出し直さない"""
     def no_folder(_):

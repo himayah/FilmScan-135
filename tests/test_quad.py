@@ -194,6 +194,25 @@ def test_strongly_curled_film(made, tmp_path):
     assert {e.source for e in (d.box.left, d.box.right)} == {EdgeSource.MEASURED} and off_by(d, shot) < 0.15
 
 
+def test_curl_beyond_the_snap_range(made, tmp_path):
+    """弓が吸着の範囲(0.3)を超えても、縁の得点は高いまま、ほぼ直線で像に食い込む。測り直して縁に沿わせる"""
+    shot = Shot(seed=21, bow=1.0)
+    (a,) = analyze_photo(shot.write(tmp_path / "a.jpg"), C.BROWNIE)
+    d = Q.decide(a, (), [tuple(p) for p in shot.corners()])
+    bow = 1.0 / (56 / C.QUAD_SHORT)
+    assert d.box.left.bow == pytest.approx(bow, abs=0.06) and d.box.right.bow == pytest.approx(bow, abs=0.06)
+    assert off_by(d, shot) < 0.1
+
+
+def test_film_found_elsewhere_does_not_back_a_lone_size(tmp_path):
+    """黒い枠の外にわずかに見えたフィルムの両端とは、コマの半分でも幅が合う。1コマだけのサイズの裏付けにしない"""
+    shot = Shot(mask=3.42, angle=89.8, tilt=(1.66, 2.06), shift=(-1.87, -0.26), view=1.4, seed=606503, clear=0.445)
+    (a,) = analyze_photo(shot.write(tmp_path / "a.jpg"), C.BROWNIE)
+    d = Q.decide(a, (Group(1.239, 4),))
+    assert off_by(d, shot) > 5  # 素抜けとの境で切っている
+    assert d.confidence is Confidence.REVIEW and NO_MATCH in d.reasons
+
+
 # ---------------------------------------------------------------- 焦点距離
 
 

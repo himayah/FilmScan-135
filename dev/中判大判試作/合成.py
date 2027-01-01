@@ -277,6 +277,7 @@ def _see(job):
 def _choose(job):
     folder, row, (small, k, found), known = job
     cv2.setNumThreads(1)
+    from filmscan135.imaging import constants as C
     from filmscan135.imaging.quad_roll import is_auto, second
     from filmscan135.imaging.quad_finder import finish
     from 評価 import focal
@@ -284,7 +285,7 @@ def _choose(job):
     if not c:
         return None, 99.0, 99.0, 99.0, ["なし"]
     g = cv2.imdecode(np.fromfile(folder / f"{row['name']}.jpg", np.uint8), 0)
-    best = finish(g, c[0], k, focal(SIZE))
+    best = finish(g, c[0], k, focal(SIZE), C.STRONG)  # アプリと同じ呼び方
     e = [off_by(best, f) for f in row["frames"]]
     return best, *e[0], min((z[0] for z in e[1:]), default=99.0), is_auto(best, c[0], known, SIZE)
 

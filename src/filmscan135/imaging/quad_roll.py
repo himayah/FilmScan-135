@@ -233,7 +233,7 @@ def _by_film(a: Found, strips: list[Band], film: str | None) -> None:
     k, r = share(a.quad, strips[0])
     if r > WHOLE:
         return
-    n = dict(a.notes, fill={k: r})
+    n = dict(a.notes, fill={k: r}, borrowed=True)
     n["misfit"], n["along"] = misfit(n["fill"], film), film_along(n["fill"], film)
     a.total -= FILL_COST * (n["misfit"] - a.notes["misfit"])
     a.notes = n
@@ -261,9 +261,11 @@ def is_auto(final: Found, picked: Found, known: list[Group], size) -> list[str]:
         why.append(CLOSE_SECOND)
     alone = not known or min(off_group(picked, final.aspect, g) for g in known) > NEAR
     # 1本に1コマだけのサイズ。比べる相手の代わりに、フィルムの幅と合い、四辺が強く、次点と離れていることを求める。
-    # 裏付けは picked のものなので、仕上げで形が変わっていれば使えない。2コマ分でもフィルムの幅とは合うので、そこは厳しく見る
+    # 裏付けは picked のものなので、仕上げで形が変わっていれば使えない。2コマ分でもフィルムの幅とは合うので、そこは厳しく見る。
+    # 写真全体から借りた両端(borrowed)は数えない。四角形のすぐ外を見ていないので、コマの半分でも幅は合ってしまう
     same = abs(longer(final.aspect) / longer(picked.aspect) - 1) < NEAR
-    backed = same and n["split"] < 0.5 and n["fill"] and n["misfit"] == 0 and min(n["edges"]) >= 0.5 and picked.margin >= 1.0 and sum(n["beyond"]) < 1.0
+    fits = n["fill"] and not n.get("borrowed") and n["misfit"] == 0
+    backed = same and fits and n["split"] < 0.5 and min(n["edges"]) >= 0.5 and picked.margin >= 1.0 and sum(n["beyond"]) < 1.0
     if alone and not backed:
         why.append(NO_MATCH)
     if sum(n["beyond"]) > 1.5:

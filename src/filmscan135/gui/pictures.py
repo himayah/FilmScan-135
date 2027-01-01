@@ -267,7 +267,8 @@ class Pictures(QObject):
 
     def _take(self, name: str, m: _Made) -> None:
         self._learn(name, m)
-        if m.strip is None or m.strip.map is not self._session.analysis(name).map:  # 計算している間に、四角形が変わった
+        a = self._session.analysis(name)
+        if m.strip is None or a is None or m.strip.map is not a.map:  # 計算している間に、四角形が変わったか、解析の結果を捨てた
             return
         if self.strip(name) is not None:
             return
