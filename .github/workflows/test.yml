@@ -1,0 +1,45 @@
+# push のたびに、Windows と Mac の両方で、すべてのテストを流す。
+# 実写のサンプルは公開していないので、それを使うテストはスキップされる。
+name: test
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  test:
+    name: ${{ matrix.os }} / ${{ matrix.part }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false  # 片方の OS で失敗しても、もう片方の結果を見る
+      matrix:
+        os: [windows-latest, macos-15]
+        part: [gui, rest]
+        include:
+          - part: gui
+            args: tests/test_gui.py
+          - part: rest
+            args: --ignore=tests/test_gui.py
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements.lock
+      - name: 準備
+        run: |
+          python -m venv .venv
+          if [ "$RUNNER_OS" = Windows ]; then PY=.venv/Scripts/python; else PY=.venv/bin/python; fi
+          echo "PY=$PY" >> "$GITHUB_ENV"
+          "$PY" -m pip install -r requirements.lock
+          "$PY" -m pip install -e ".[dev]"
+      - name: テスト
+        run: '"$PY" -m pytest -n 3 -rs ${{ matrix.args }}'
