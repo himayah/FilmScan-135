@@ -111,7 +111,7 @@ def test_plan(tmp_path, include):
     ]
     photos = [Path(f.analysis.frame_id) for f in frames]
     plan = plan_export(tmp_path, photos, frames, RollSettings(), include_unreviewed=include)
-    assert plan.excluded == ["除外.png"] and plan.no_frame == ["失敗.png"]
+    assert plan.no_frame == ["失敗.png"]
     assert plan.unreviewed == ["要確認.png", "動かした.png", "四隅.png"]
     turns = {j.analysis.frame_id: j.turns for j in plan.jobs}
     sure = {"自動.png": 0, "推定.png": 2, "確定.png": 0, "四隅確定.png": 3}  # 手で0にしたコマは、自動で回さない

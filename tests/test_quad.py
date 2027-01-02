@@ -1,4 +1,4 @@
-"""送り穴のないフィルムの画像処理(設計書4.12)。写真は合成。実物の写真では確かめていない"""
+"""送り穴のないフィルムの画像処理(設計書4.12)。写真は合成"""
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace

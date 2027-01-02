@@ -42,7 +42,6 @@ class Band(NamedTuple):
     H: np.ndarray
     ends: tuple[np.ndarray, np.ndarray]  # 両端の、長手方向の位置 → 幅方向の位置の2次式。反りで弓なりになるため
     along: str  # フィルムの長手方向。"LR"=写真の横、"TB"=縦
-    score: float
     fog: str = ""  # 光線漏れで黒くかぶっている側。L R T B
 
 
@@ -104,13 +103,13 @@ def bands(x: np.ndarray, f: float) -> list[Band]:
                     found.append((a[0] + b[0], along, b[2] - a[2], a[2], [(z[:, ::-1] if along == "LR" else z) for z in lines]))
     found.sort(key=lambda z: -z[0])
     out, kept = [], []
-    for score, along, width, left, lines in found:
+    for _, along, width, left, lines in found:
         if any(along == k[0] and abs(left - k[1]) < 0.06 * width and abs(left + width - k[1] - k[2]) < 0.06 * width for k in kept):
             continue
         H = _plane(*((z + 0.5) / r - 0.5 for z in lines), f, c)
         if H is not None and abs(cv2.perspectiveTransform(c[None, None], np.linalg.inv(H))[0, 0, 1]) < 0.5:
             kept.append((along, left, width))
-            b = Band(H, tuple(_bowed(x, H, v, light, EDGE_REACH / width) for v in (-0.5, 0.5)), along, score)
+            b = Band(H, tuple(_bowed(x, H, v, light, EDGE_REACH / width) for v in (-0.5, 0.5)), along)
             out.append(b._replace(fog=_fogged(x, b)))
             if len(out) == BANDS:
                 break

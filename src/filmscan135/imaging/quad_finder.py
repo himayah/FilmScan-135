@@ -36,7 +36,7 @@ UNIT = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], float)
 class Found:
     quad: np.ndarray | None = None  # 四隅 左上 右上 右下 左下 [px]
     curves: dict = field(default_factory=dict)  # 辺 → (弓, 得点)。弓は相対値
-    points: dict = field(default_factory=dict)  # 辺 → 縁に沿った点 [px]
+    points: dict = field(default_factory=dict)  # 辺 → 縁に沿った点 [px]。アプリでは使わない。dev/中判大判試作 が、正解とのずれを測るのに使う
     aspect: float = np.nan  # 横/縦。焦点距離から
     skew: float = np.nan  # 直角からのずれ [度]
     total: float = np.nan
@@ -234,7 +234,7 @@ def surroundings(x: np.ndarray, quad: np.ndarray, aspect: float) -> dict:
             io = [np.mean([_look(x, H, *((np.full_like(a, at + sign * d), a) if k in "LR" else (a, np.full_like(a, at + sign * d))), DARK)
                            for d in dd], 0) for dd in ((0.2, 0.35), (-0.2, -0.35))]
             beyond.append(float(np.clip((io[0] - io[1]) / C.STEP_TAU, 0, 1).mean()))
-    return dict(split=split_at(x, H, w, h, float(np.median(list(level.values())))), beyond=beyond, level=level, rough=rough, over=over, uneven=float(levels.max() - levels.min()), dark=float(np.mean(base - inside)))
+    return dict(split=split_at(x, H, w, h, float(np.median(list(level.values())))), beyond=beyond, level=level, rough=rough, over=over, uneven=float(levels.max() - levels.min()))
 
 
 # ---------------------------------------------------------------- フィルムの切り口
@@ -330,7 +330,7 @@ def film_fill(x: np.ndarray, quad: np.ndarray, aspect: float, level: dict[str, f
     base = max(level.values()) if max(level.values()) - min(level.values()) < CUT_LIGHT[0] else float(np.median(list(level.values())))
     for name, wide, long in (("LR", w, h), ("TB", h, w)):
         gaps = []
-        for k, at in zip(name, (-o, wide + o)):
+        for at in (-o, wide + o):
             A, O = np.meshgrid(s * long, at, indexing="ij")
             m = np.median(_look(x, H, *((O, A) if name == "LR" else (A, O)), DARK), 0)
             on = m > base + CUT_LIGHT[0]
@@ -390,7 +390,6 @@ def candidates(x: np.ndarray, f: float, top: int = 400, spread: bool = False):
     big = 0.25 * min(x.shape)
 
     def along(L, side, line, p, q, axis):  # line の、p[line, a] から q[line, c] までの得点。(line, a, c)
-        n = len(line[0])
         y0, y1 = p[:, :, None, axis], q[:, None, :, axis]
         y0, y1 = np.broadcast_arrays(y0, y1)
         m = L.mean(side, line[0][:, None, None], line[1][:, None, None], y0, y1)
@@ -509,13 +508,13 @@ def refine(img: np.ndarray, quad: np.ndarray, f: float, rough: bool = False, rea
             out[k] = (start, 0.0, 0.0, score) if hold is not None and score < hold else (start + d, g, q, score)
         L, R, T, B = (out[k] for k in SIDES)
 
-        def corner(v, sv, z, sz):  # 縦の辺の端と、横の辺の端の交点。弓は端で0なので、傾きだけでよい
+        def corner(v, z):  # 縦の辺の端と、横の辺の端の交点。弓は端で0なので、傾きだけでよい
             y = z[0]
             for _ in range(3):
                 xx = v[0] + v[1] * (2 * y / h - 1)
                 y = z[0] + z[1] * (2 * xx / w - 1)
             return xx, y
-        uv = np.array([corner(L, -1, T, -1), corner(R, 1, T, 1), corner(R, 1, B, 1), corner(L, -1, B, -1)])
+        uv = np.array([corner(L, T), corner(R, T), corner(R, B), corner(L, B)])
         s = np.linspace(-1, 1, 21)
         pts = {}
         for k in SIDES:

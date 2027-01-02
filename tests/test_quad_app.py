@@ -14,11 +14,11 @@ import numpy as np
 import pytest
 from gui_kit import pause, settle, wait
 from PIL import Image
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint
 from quad_synth import Shot
 
 from filmscan135 import cli
-from filmscan135.app import roll_session, strips
+from filmscan135.app import strips
 from filmscan135.app.batch import ExportStatus, Workers
 from filmscan135.app.roll_session import Category, RollSession
 from filmscan135.core.models import Confidence

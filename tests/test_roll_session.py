@@ -634,7 +634,7 @@ def test_export_plan(s):
     plan = s.export_plan(include_unreviewed=False)
     assert [j.analysis.frame_id for j in plan.jobs] == [HIGH1, TURNED, GUESS, HIGH3]
     assert [j.turns for j in plan.jobs] == [1, 2, 0, 0]
-    assert (plan.unreviewed, plan.no_frame, plan.excluded) == ([WEAK], [NOHOLE, BAD], [HIGH2])
+    assert (plan.unreviewed, plan.no_frame) == ([WEAK], [NOHOLE, BAD])
     s.set_quad(NOHOLE, QUAD)
     s.step(WEAK, 1)
     compute(s)

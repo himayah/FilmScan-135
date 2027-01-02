@@ -28,7 +28,6 @@ from ..core.models import (
     FrameDecision,
     FrameFormat,
     FrameSettings,
-    RollSettings,
     RollValues,
     ToneSettings,
 )

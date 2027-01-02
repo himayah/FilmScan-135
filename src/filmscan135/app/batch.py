@@ -228,7 +228,6 @@ class ExportPlan:
     jobs: list[ExportJob]
     unreviewed: list[str]  # 確定していない要確認のコマ。include_unreviewed なら jobs にも入っている
     no_frame: list[str]  # 枠を決められず、四隅も指定されていないコマ
-    excluded: list[str]  # 「書き出さない」にしたコマ
 
 
 def export_names(photos: Sequence[Path], output_format: str) -> dict[str, str]:
@@ -272,11 +271,10 @@ def plan_export(folder: Path, photos: Sequence[Path], frames: Sequence[Frame], r
                 include_unreviewed: bool) -> ExportPlan:
     """書き出すコマを決める。確定していない要確認のコマの扱いは、呼び出し側が必ず指定する"""
     out, names = output_folder(folder, r), export_names(photos, r.output_format)
-    plan = ExportPlan([], [], [], [])
+    plan = ExportPlan([], [], [])
     for f in frames:
         name, s = f.analysis.frame_id, f.settings
         if s.exclude:
-            plan.excluded.append(name)
             continue
         if f.decision.box is None and s.quad_px is None:
             plan.no_frame.append(name)
@@ -367,7 +365,7 @@ class Workers:
                cancel: Event | None = None) -> Iterator[tuple[str, FrameDecision | None]]:
         """送り穴のないフィルムの第2パス。(コマの名前, 判定) を、終わった順に。失敗か中止なら None。
 
-        1コマに数秒かかるので、子プロセスで行う(135は速いので、画面のプロセスの中で行う)
+        1コマに1〜2秒かかるので、子プロセスで行う(135は速いので、画面のプロセスの中で行う)
         """
         for i, d in self._run(_decide, [(a, strips, known) for a in analyses], cancel):
             yield analyses[i].frame_id, d

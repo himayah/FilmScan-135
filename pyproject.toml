@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "filmscan135"
 version = "0.1.0"
-description = "135白黒ネガの写真から、台形補正・切り出し・ネガポジ反転したポジ画像を作るアプリ"
+description = "白黒ネガの写真(135。ブローニーと4x5は試験中)から、台形補正・切り出し・ネガポジ反転したポジ画像を作るアプリ"
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.12"

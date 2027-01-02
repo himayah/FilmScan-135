@@ -174,7 +174,6 @@ def _favor(pool: list[Found], strips: list[Band], known: list[Group], film: str 
         allow_fog(a, strips)
         _by_film(a, strips, film)
         off = min(off_group(a, a.aspect, g) for g in known)
-        a.notes = dict(a.notes, off=off, alone=a.total)
         if not a.notes.get("assumed"):
             a.total += BONUS * float(np.exp(-0.5 * (off / (NEAR / 2)) ** 2))
         if a.notes["along"]:  # フィルムの幅に占める割合も、フォルダの値と合えば加点する

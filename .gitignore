@@ -8,9 +8,6 @@ __pycache__/
 .venv/
 venv/
 
-# アプリ生成物（元画像と同じ場所に作られるprocessedフォルダや設定ファイルはリポジトリ管理対象外）
-processed/
-
 # OS
 .DS_Store
 Thumbs.db
@@ -18,9 +15,6 @@ Thumbs.db
 # エディタ
 .vscode/
 .idea/
-
-# ユーザーの実写真（個人の所有物のため、リポジトリにはコミットしない）
-/main/photos/
 
 # 手元だけに置く資料（作り直す前の資料、点検の結果と、そのときのスクリプト、作業メモ）
 /main/
@@ -38,7 +32,6 @@ Thumbs.db
 *.[tT][iI][fF]
 *.[tT][iI][fF][fF]
 *.[dD][nN][gG]
-!/src/filmscan135/**/*.png
 # 利用者向けの文書に載せる画面。写っているのは、tools/screenshots.py が計算で描いた絵だけ
 !/docs/images/*.png
 
