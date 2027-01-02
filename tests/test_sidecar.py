@@ -2,6 +2,7 @@
 
 import json
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -146,6 +147,23 @@ def refuse(folder, monkeypatch):
     monkeypatch.setattr(sidecar.os, "replace", replace)
 
 
+def test_spare_wins_at_the_same_time(folder, monkeypatch):
+    """速い PC では、2つの保存の日時が、1ミリ秒まで同じになることがある"""
+    class Stopped(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2027, 1, 2, 12, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(sidecar, "datetime", Stopped)
+    s = Sidecar(folder)
+    s.save(RollSettings(), {})
+    with monkeypatch.context() as m:
+        refuse(folder, m)
+        assert s.save(ROLL, ITEMS) == s.spare
+    got = s.load()
+    assert got.items == ITEMS and got.roll == ROLL and got.move
+
+
 def test_spare_place(folder, local_data, monkeypatch):
     s = Sidecar(folder)
     s.save(RollSettings(), {})
@@ -186,7 +204,7 @@ def test_newer_version_in_the_spare_place(folder):
 def test_nowhere_to_save(folder, local_data):
     s = Sidecar(folder / "ない")
     local_data.mkdir()
-    (local_data / "sidecars").write_text("フォルダを作れない")
+    (local_data / "sidecars").write_text("フォルダを作れない", "utf-8")
     with pytest.raises(SettingsSaveError):
         s.save(ROLL, ITEMS)
 

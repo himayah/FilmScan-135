@@ -1066,7 +1066,7 @@ def test_nothing_was_written(w, folder):
     """1コマも書き出さなかったとき。保存先があれば、開いて確かめられる"""
     w.controller.set_output(contact_sheet=True)
     out = folder / "positive"
-    out.write_text("同じ名前のファイルがあり、フォルダを作れない")
+    out.write_text("同じ名前のファイルがあり、フォルダを作れない", "utf-8")
     d = dialog(w)
     d.go.click()
     wait(lambda: not w.controller.exporting)

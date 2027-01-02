@@ -104,7 +104,8 @@ class Sidecar:
             return Loaded(can_save=False, too_new=True, kept=tuple(kept))
         if not found:
             return Loaded(can_save=can_save, kept=tuple(kept))
-        _, roll, items = max(found, key=lambda x: x[0])
+        # 日時が同じなら予備の方。写真のフォルダに保存できたときは予備を消すので、残っていれば、そちらが後
+        _, roll, items = max(reversed(found), key=lambda x: x[0])
         return Loaded(roll, items, can_save, kept=tuple(kept), move=self.spare.exists())
 
     def save(self, roll: RollSettings, items: dict[str, Item]) -> Path:

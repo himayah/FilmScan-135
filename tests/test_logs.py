@@ -66,7 +66,7 @@ def test_old_files_are_removed(small):
 
 
 def test_app_works_without_a_log(local_data):
-    local_data.write_text("フォルダを作れない")
+    local_data.write_text("フォルダを作れない", "utf-8")
     before = list(logging.getLogger().handlers)
     assert logs.start_log() is None
     with logs.logging_to_file():

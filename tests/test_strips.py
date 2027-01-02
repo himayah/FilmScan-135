@@ -52,7 +52,7 @@ def test_disk_errors_keep_the_strip_in_memory(local_data, monkeypatch, caplog):
     assert not list((local_data / "cache").rglob("*.npy"))
     s.close()
     (local_data / "cache").rmdir()
-    (local_data / "cache").write_text("フォルダを作れない")
+    (local_data / "cache").write_text("フォルダを作れない", "utf-8")
     assert StripStore(51).put(a) is a
 
 
